@@ -20,8 +20,6 @@ import org.telegram.utils.proxy.ProxySettings;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -42,12 +40,11 @@ import java.util.concurrent.TimeUnit;
 // into telegram's normal proxy list. Switching between them lives in KotWatch.
 public final class KotProxy {
 
-    private static final int TCP_TIMEOUT = 2000;
-    private static final int TCP_THREADS = 64;
-    // how many of the best tcp answers go to the real mtproto check
-    private static final int DEEP_CHECK = 90;
-    // real checks at once, the native side doesn't like hundreds of parallel handshakes
-    private static final int DEEP_BATCH = 30;
+    // one probe = connect + handshake + telegram's answer. dead ones just time out
+    private static final int PROBE_TIMEOUT = 5000;
+    private static final int PROBE_THREADS = 48;
+    // no point probing the whole internet, 600 gives plenty of good ones
+    private static final int MAX_PROBES = 600;
     // no full rescan more often than this, even if everything looks dead
     private static final long MIN_RESCAN_GAP = 10 * 60 * 1000L;
 
@@ -55,6 +52,10 @@ public final class KotProxy {
     private static volatile boolean checking;
     private static long lastScanAt;
     private static final Set<String> inFlight = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    // the scan has its own threads, single checks (watcher, telegram's proxy list) their own,
+    // so a failover never waits behind 600 queued scan probes
+    private static final ExecutorService probes = Executors.newFixedThreadPool(PROBE_THREADS);
+    private static final ExecutorService quick = Executors.newFixedThreadPool(12);
 
     private KotProxy() {
     }
@@ -75,7 +76,7 @@ public final class KotProxy {
         prefs().edit().putBoolean("proxy_on", on).apply();
         apply(on);
         // first time on, or the list is old: go look for fresh ones
-        if (on && (pool().size() <= 1 || isStale())) recheck();
+        if (on && (pool().size() < 3 || isStale())) recheck();
     }
 
     // called once from ApplicationLoader.postInitApplication
@@ -85,7 +86,8 @@ public final class KotProxy {
         AndroidUtilities.runOnUIThread(() -> {
             apply(false);
             KotWatch.start();
-            if (isEnabled() && isStale()) recheck();
+            // a thin pool (first start, or everything we had died) is as good as an old one
+            if (isEnabled() && (isStale() || pool().size() < 3)) recheck();
         });
     }
 
@@ -110,20 +112,8 @@ public final class KotProxy {
             List<ProxySettings> found = new ArrayList<>();
             try {
                 found = discover();
-                if (!found.isEmpty()) {
-                    StringBuilder sb = new StringBuilder();
-                    List<String> keys = new ArrayList<>();
-                    for (ProxySettings s : found) {
-                        sb.append(s.getLink()).append('\n');
-                        keys.add(key(s));
-                    }
-                    prefs().edit()
-                            .putString("proxy_list", sb.toString())
-                            .putLong("proxy_checked_at", System.currentTimeMillis())
-                            .apply();
-                    KotStats.save(keys);
-                }
                 // nothing found = probably no internet at all, keep the old pool
+                if (!found.isEmpty()) savePool(found, true);
             } catch (Throwable e) {
                 FileLog.e(e);
             }
@@ -131,20 +121,43 @@ public final class KotProxy {
             AndroidUtilities.runOnUIThread(() -> {
                 checking = false;
                 apply(false);
+                KotWatch.onPoolUpdated();
                 Utilities.globalQueue.postRunnable(() -> lookupCountries(forGeo));
             });
         });
     }
 
+    private static void savePool(List<ProxySettings> list, boolean full) {
+        StringBuilder sb = new StringBuilder();
+        List<String> keys = new ArrayList<>();
+        for (ProxySettings s : list) {
+            sb.append(s.getLink()).append('\n');
+            keys.add(key(s));
+        }
+        SharedPreferences.Editor e = prefs().edit().putString("proxy_list", sb.toString());
+        // a partial result is only good enough to get online, not to skip the next scan
+        if (full) e.putLong("proxy_checked_at", System.currentTimeMillis());
+        e.apply();
+        KotStats.save(keys);
+    }
+
     /* ---------- discovery ---------- */
 
-    // runs on a background thread, 20-60 seconds depending on the network
+    // runs on a background thread. the first working proxy usually shows up within a couple
+    // of seconds and goes straight into telegram, the rest of the scan fills the pool behind it
     private static List<ProxySettings> discover() throws InterruptedException {
-        Map<String, ProxySettings> all = new LinkedHashMap<>();
-        ProxySettings own = ownProxy();
-        if (own != null) all.put(key(own), own);
-        // the old pool goes in too, a known good proxy is worth re-testing
-        for (ProxySettings s : pool()) all.put(key(s), s);
+        Map<String, ProxySettings> all = new ConcurrentHashMap<>();
+        final List<String> good = Collections.synchronizedList(new ArrayList<>());
+        final java.util.concurrent.atomic.AtomicInteger published = new java.util.concurrent.atomic.AtomicInteger();
+
+        // the old pool is probed right away, while the lists are still downloading:
+        // a proxy that worked yesterday is the best bet today
+        List<String> old = new ArrayList<>();
+        for (ProxySettings s : pool()) {
+            all.put(key(s), s);
+            old.add(key(s));
+        }
+        CountDownLatch oldDone = probeAll(old, all, good, published);
 
         // all lists at once, each from github or its cdn mirror
         Map<String, Integer> tiers = new ConcurrentHashMap<>();
@@ -159,66 +172,85 @@ public final class KotProxy {
                     if (!looksSane(s)) continue;
                     String k = key(s);
                     fromLists.put(k, s);
-                    Integer old = tiers.get(k);
-                    if (old == null || tier < old) tiers.put(k, tier);
+                    Integer was = tiers.get(k);
+                    if (was == null || tier < was) tiers.put(k, tier);
                 }
             });
         }
         net.shutdown();
         net.awaitTermination(40, TimeUnit.SECONDS);
-        all.putAll(fromLists);
         for (Map.Entry<String, Integer> e : tiers.entrySet()) KotStats.get(e.getKey()).tier = e.getValue();
-        if (all.isEmpty()) return new ArrayList<>();
 
-        // step 1: plain tcp connect, cheap and weeds out most of the dead ones
-        Map<String, Long> tcp = new ConcurrentHashMap<>();
-        ExecutorService pool = Executors.newFixedThreadPool(TCP_THREADS);
-        for (Map.Entry<String, ProxySettings> e : all.entrySet()) {
-            pool.execute(() -> {
-                long ms = tcpPing(e.getValue());
-                if (ms >= 0) {
-                    tcp.put(e.getKey(), ms);
-                    KotStats.get(e.getKey()).tcpMs = ms;
+        // the rest by promise: checked lists first, fake-tls before the other kinds
+        List<String> order = new ArrayList<>();
+        for (String k : fromLists.keySet()) {
+            if (all.containsKey(k)) continue;
+            all.put(k, fromLists.get(k));
+            order.add(k);
+        }
+        final Map<String, Float> rank = new HashMap<>();
+        for (String k : order) rank.put(k, KotStats.score(k, all.get(k)));
+        Collections.sort(order, (a, b) -> Float.compare(rank.get(a), rank.get(b)));
+        if (order.size() > MAX_PROBES) order = new ArrayList<>(order.subList(0, MAX_PROBES));
+
+        CountDownLatch done = probeAll(order, all, good, published);
+        oldDone.await(30, TimeUnit.SECONDS);
+        done.await(90, TimeUnit.SECONDS);
+        return snapshot(good, all);
+    }
+
+    private static CountDownLatch probeAll(List<String> keys, Map<String, ProxySettings> all,
+                                           List<String> good, java.util.concurrent.atomic.AtomicInteger published) {
+        CountDownLatch done = new CountDownLatch(keys.size());
+        for (String k : keys) {
+            probes.execute(() -> {
+                try {
+                    // enough found, the rest of the queue just drains
+                    if (good.size() >= KotConfig.PROXY_POOL) return;
+                    long ms = probeNow(all.get(k));
+                    if (ms <= 0) return;
+                    good.add(k);
+                    // get the user online as soon as there is something, then once more with a
+                    // better choice. the full list comes at the end
+                    int n = good.size();
+                    if ((n == 1 || n == 5) && published.getAndSet(Math.max(published.get(), n)) < n) {
+                        publishEarly(snapshot(good, all));
+                    }
+                } finally {
+                    done.countDown();
                 }
             });
         }
-        pool.shutdown();
-        pool.awaitTermination(60, TimeUnit.SECONDS);
-        if (tcp.isEmpty()) return new ArrayList<>();
+        return done;
+    }
 
-        // best candidates by score: tcp time plus what we know about the kind and the source
-        List<String> alive = new ArrayList<>(tcp.keySet());
-        Collections.sort(alive, (a, b) -> Float.compare(KotStats.score(a, all.get(a)), KotStats.score(b, all.get(b))));
-        if (own != null && alive.remove(key(own))) alive.add(0, key(own));
-        if (alive.size() > DEEP_CHECK) alive = alive.subList(0, DEEP_CHECK);
-
-        // step 2: the same check telegram does in the proxy list, a real mtproto handshake
-        int passed = 0;
-        for (int from = 0; from < alive.size(); from += DEEP_BATCH) {
-            List<String> batch = alive.subList(from, Math.min(alive.size(), from + DEEP_BATCH));
-            CountDownLatch latch = new CountDownLatch(batch.size());
-            for (String k : batch) {
-                checkRaw(all.get(k), ms -> latch.countDown());
-            }
-            latch.await(12, TimeUnit.SECONDS);
-            for (String k : batch) if (KotStats.fresh(k, 5 * 60_000L)) passed++;
-            // enough good ones, no need to hammer the rest
-            if (passed >= KotConfig.PROXY_POOL) break;
+    private static List<ProxySettings> snapshot(List<String> good, Map<String, ProxySettings> all) {
+        List<String> keys;
+        synchronized (good) {
+            keys = new ArrayList<>(good);
         }
-
-        List<String> good = new ArrayList<>();
-        for (String k : alive) if (KotStats.fresh(k, 5 * 60_000L)) good.add(k);
-        // native check can stay silent right after install, then tcp is all we have
-        if (good.isEmpty()) good = new ArrayList<>(alive.subList(0, Math.min(alive.size(), KotConfig.PROXY_VISIBLE)));
-
-        Collections.sort(good, (a, b) -> Float.compare(KotStats.score(a, all.get(a)), KotStats.score(b, all.get(b))));
+        Collections.sort(keys, (a, b) -> Float.compare(KotStats.score(a, all.get(a)), KotStats.score(b, all.get(b))));
         List<ProxySettings> out = new ArrayList<>();
-        if (own != null && good.remove(key(own))) out.add(own); // ours first, it shows our group
-        for (String k : good) {
+        for (String k : keys) {
             if (out.size() >= KotConfig.PROXY_POOL) break;
             out.add(all.get(k));
         }
         return out;
+    }
+
+    private static void publishEarly(List<ProxySettings> found) {
+        if (found.isEmpty()) return;
+        AndroidUtilities.runOnUIThread(() -> {
+            // keep what the old pool had too, the scan isn't over yet
+            Map<String, ProxySettings> merged = new LinkedHashMap<>();
+            for (ProxySettings s : found) merged.put(key(s), s);
+            for (ProxySettings s : pool()) {
+                if (!KotStats.quarantined(key(s))) merged.put(key(s), s);
+            }
+            savePool(new ArrayList<>(merged.values()), false);
+            apply(false);
+            KotWatch.onPoolUpdated();
+        });
     }
 
     // all-zero secrets, empty hosts and such are junk that only wastes a check
@@ -229,37 +261,41 @@ public final class KotProxy {
         return s.getPort() > 0 && s.getPort() < 65536 && !TextUtils.isEmpty(s.getAddress());
     }
 
-    private static long tcpPing(ProxySettings s) {
-        long start = SystemClock.elapsedRealtime();
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(s.getAddress(), s.getPort()), TCP_TIMEOUT);
-            return SystemClock.elapsedRealtime() - start;
-        } catch (Exception e) {
-            return -1;
+    /* ---------- real checks, shared with the watcher ---------- */
+
+    // a real check on the calling thread, result goes into KotStats
+    private static long probeNow(ProxySettings s) {
+        String k = key(s);
+        if (!inFlight.add(k)) return -1;
+        try {
+            long ms = KotProbe.probe(s.getAddress(), s.getPort(), s.getSecret(), PROBE_TIMEOUT);
+            if (ms > 0) KotStats.ok(k, ms);
+            else KotStats.fail(k);
+            return ms;
+        } finally {
+            inFlight.remove(k);
         }
     }
 
-    /* ---------- real checks, shared with the watcher ---------- */
-
-    // real mtproto check, result goes into KotStats. cb gets ms or -1, on any thread
+    // same in the background. cb gets ms or -1, on any thread
     static void checkRaw(ProxySettings s, Utilities.Callback<Long> cb) {
-        String k = key(s);
-        if (!inFlight.add(k)) {
+        if (inFlight.contains(key(s))) {
             cb.run(-1L);
             return;
         }
-        try {
-            ConnectionsManager.getInstance(UserConfig.selectedAccount).checkProxy(s, time -> {
-                inFlight.remove(k);
-                if (time > 0) KotStats.ok(k, time);
-                else KotStats.fail(k);
-                cb.run(time);
-            });
-        } catch (Throwable e) {
-            inFlight.remove(k);
-            KotStats.fail(k);
-            cb.run(-1L);
-        }
+        quick.execute(() -> cb.run(probeNow(s)));
+    }
+
+    // telegram's own checkProxy lands here for mtproto proxies (proxy list, links, rotation).
+    // the native one is stuck until the app has a session, which is exactly when we need it
+    public static void checkForTelegram(ProxySettings s, org.telegram.tgnet.RequestTimeDelegate delegate) {
+        quick.execute(() -> {
+            long ms = KotProbe.probe(s.getAddress(), s.getPort(), s.getSecret(), PROBE_TIMEOUT);
+            String k = key(s);
+            if (ms > 0) KotStats.ok(k, ms);
+            else KotStats.fail(k);
+            delegate.run(ms > 0 ? ms : -1);
+        });
     }
 
     // same, but also updates the row in telegram's proxy list. cb on the ui thread
@@ -301,41 +337,23 @@ public final class KotProxy {
         return out;
     }
 
-    static ProxySettings ownProxy() {
-        List<ProxySettings> l = parse(KotConfig.OWN_PROXY);
-        return l.isEmpty() ? null : l.get(0);
-    }
-
-    static boolean isOwn(SharedConfig.ProxyInfo info) {
-        ProxySettings own = ownProxy();
-        return own != null && info != null && key(own).equals(key(info.settings));
-    }
-
     private static List<ProxySettings> pool() {
         String cached = prefs().getString("proxy_list", null);
         if (cached != null) {
             List<ProxySettings> list = parse(cached);
             if (!list.isEmpty()) return list;
         }
-        return parse(KotConfig.OWN_PROXY);
+        return new ArrayList<>();
     }
 
     // what goes into telegram's list: the best of the pool right now
     private static List<ProxySettings> visible() {
-        List<ProxySettings> list = new ArrayList<>(pool());
+        List<ProxySettings> list = new ArrayList<>();
+        // the ones that just failed stay out of sight until their quarantine is over
+        for (ProxySettings s : pool()) if (!KotStats.quarantined(key(s))) list.add(s);
         Map<String, Float> score = new HashMap<>();
         for (ProxySettings s : list) score.put(key(s), KotStats.score(key(s), s));
         Collections.sort(list, (a, b) -> Float.compare(score.get(key(a)), score.get(key(b))));
-        ProxySettings own = ownProxy();
-        if (own != null) {
-            for (int i = 0; i < list.size(); i++) {
-                if (key(list.get(i)).equals(key(own))) {
-                    // ours stays on top unless it's in quarantine
-                    if (!KotStats.quarantined(key(own))) list.add(0, list.remove(i));
-                    break;
-                }
-            }
-        }
         return list.size() > KotConfig.PROXY_VISIBLE ? new ArrayList<>(list.subList(0, KotConfig.PROXY_VISIBLE)) : list;
     }
 
@@ -411,6 +429,7 @@ public final class KotProxy {
         e.commit();
         SharedConfig.currentProxy = info;
         ConnectionsManager.setProxySettings(true, info.settings);
+        KotWatch.markSwitched();
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
     }
 

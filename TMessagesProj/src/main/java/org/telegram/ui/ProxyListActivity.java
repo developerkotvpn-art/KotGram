@@ -104,6 +104,9 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private int rotationTimeoutRow;
     private int rotationTimeoutInfoRow;
     private int deleteAllRow;
+    // kotgram: with kot-proxy on, telegram's rotation toggle is replaced by these two
+    private int kotRescanRow = -1;
+    private int kotInfoRow = -1;
 
     private ItemTouchHelper itemTouchHelper;
     private ActionBarMenuItem shareMenuItem;
@@ -489,6 +492,9 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     textCheckCell.setChecked(true);
                 }
                 ConnectionsManager.setProxySettings(useProxySettings, SharedConfig.currentProxy.settings);
+            } else if (position == kotRescanRow) {
+                com.kotgram.KotProxy.recheck();
+                if (listAdapter != null) listAdapter.notifyItemChanged(kotRescanRow);
             } else if (position == proxyAddRow) {
                 presentFragment(new ProxySettingsActivity());
             } else if (position == deleteAllRow) {
@@ -613,7 +619,15 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private void updateRows(boolean notify) {
         rowCount = 0;
         useProxyRow = rowCount++;
-        if (useProxySettings && SharedConfig.currentProxy != null && SharedConfig.proxyList.size() > 1 && IS_PROXY_ROTATION_AVAILABLE) {
+        boolean kot = com.kotgram.KotProxy.isEnabled();
+        if (kot) {
+            // our watcher already switches proxies, telegram's rotation would only confuse things
+            rotationRow = -1;
+            rotationTimeoutRow = -1;
+            rotationTimeoutInfoRow = -1;
+            kotRescanRow = rowCount++;
+            kotInfoRow = rowCount++;
+        } else if (useProxySettings && SharedConfig.currentProxy != null && SharedConfig.proxyList.size() > 1 && IS_PROXY_ROTATION_AVAILABLE) {
             rotationRow = rowCount++;
             if (SharedConfig.proxyRotationEnabled) {
                 rotationTimeoutRow = rowCount++;
@@ -627,7 +641,11 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             rotationTimeoutRow = -1;
             rotationTimeoutInfoRow = -1;
         }
-        if (rotationTimeoutInfoRow == -1) {
+        if (!kot) {
+            kotRescanRow = -1;
+            kotInfoRow = -1;
+        }
+        if (rotationTimeoutInfoRow == -1 && kotInfoRow == -1) {
             useProxyShadowRow = rowCount++;
         } else {
             useProxyShadowRow = -1;
@@ -857,7 +875,10 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 case VIEW_TYPE_TEXT_SETTING: {
                     TextSettingsCell textCell = (TextSettingsCell) holder.itemView;
                     ThemeBind.textColor(textCell.getTextView(), Theme.key_windowBackgroundWhiteBlackText);
-                    if (position == proxyAddRow) {
+                    if (position == kotRescanRow) {
+                        ThemeBind.textColor(textCell.getTextView(), Theme.key_windowBackgroundWhiteBlueText4);
+                        textCell.setTextAndValue("Найти рабочие прокси заново", com.kotgram.KotProxy.isChecking() ? "проверяю…" : "", false);
+                    } else if (position == proxyAddRow) {
                         textCell.setText(getString(R.string.AddProxy), deleteAllRow != -1);
                     } else if (position == deleteAllRow) {
                         ThemeBind.textColor(textCell.getTextView(), Theme.key_text_RedRegular);
@@ -868,7 +889,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 case VIEW_TYPE_HEADER: {
                     HeaderCell headerCell = (HeaderCell) holder.itemView;
                     if (position == connectionsHeaderRow) {
-                        headerCell.setText(getString(R.string.ProxyConnections));
+                        headerCell.setText(kotInfoRow != -1 ? "Кот-прокси" : getString(R.string.ProxyConnections));
                     }
                     break;
                 }
@@ -885,6 +906,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     TextInfoPrivacyCell cell = (TextInfoPrivacyCell) holder.itemView;
                     if (position == rotationTimeoutInfoRow) {
                         cell.setText(getString(R.string.ProxyRotationTimeoutInfo));
+                    } else if (position == kotInfoRow) {
+                        cell.setText("KotGram сам находит рабочие прокси, проверяет их и держит самый быстрый: если соединение подвисло или нашёлся прокси с пингом заметно ниже, он переключится сам. Автосмена Telegram здесь не нужна. Выключить Кот-прокси можно в настройках KotGram.");
                     }
                     break;
                 }
@@ -956,7 +979,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
             int position = holder.getAdapterPosition();
-            return position == useProxyRow || position == rotationRow || position == proxyAddRow || position == deleteAllRow || position >= proxyStartRow && position < proxyEndRow;
+            return position == useProxyRow || position == rotationRow || position == kotRescanRow || position == proxyAddRow || position == deleteAllRow || position >= proxyStartRow && position < proxyEndRow;
         }
 
         @Override
@@ -1027,7 +1050,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         public int getItemViewType(int position) {
             if (position == useProxyShadowRow || position == proxyShadowRow) {
                 return VIEW_TYPE_SHADOW;
-            } else if (position == proxyAddRow || position == deleteAllRow) {
+            } else if (position == proxyAddRow || position == deleteAllRow || position == kotRescanRow) {
                 return VIEW_TYPE_TEXT_SETTING;
             } else if (position == useProxyRow || position == rotationRow) {
                 return VIEW_TYPE_TEXT_CHECK;

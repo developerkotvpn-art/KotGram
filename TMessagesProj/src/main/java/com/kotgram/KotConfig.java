@@ -38,10 +38,6 @@ public final class KotConfig {
     // full rescan of the sources at most this often (on app start or when the pool runs dry)
     public static final long PROXY_RECHECK_MS = 3 * 60 * 60 * 1000L;
 
-    // our own proxy (sponsor = our group). comes from local.properties so it stays out of git.
-    // goes first in the list whenever it answers from the user's network
-    public static final String OWN_PROXY = BuildConfig.KOTGRAM_OWN_PROXY;
-
     private KotConfig() {
     }
 }

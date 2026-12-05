@@ -799,6 +799,11 @@ public class ConnectionsManager extends BaseController {
             WebProxyConnectionTester.getInstance().checkProxy(settings, requestTimeDelegate, this::checkWebProxyInternal);
             return 0;
         }
+        if (settings.getType() == ProxySettings.Type.MTPROTO) {
+            // kotgram: checked by hand, works even before the app has a session
+            com.kotgram.KotProxy.checkForTelegram(settings, requestTimeDelegate);
+            return 0;
+        }
 
         return native_checkProxy(currentAccount, settings.getAddress(), settings.getPort(), settings.getUser(), settings.getPassword(), settings.getSecret(), requestTimeDelegate);
     }

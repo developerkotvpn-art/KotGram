@@ -26,21 +26,25 @@ import java.util.List;
 //    a moment ago; if none is fresh, the top few race and the first answer wins
 //  - while the app is open the current proxy is pinged every 30s, slow twice in a row = switch
 //  - 3 standbys are kept warm, so a switch never lands on a dead one
-//  - a much faster proxy (twice as fast, 300ms+ better, twice in a row) takes over, but not
-//    more often than every 3 minutes, so we don't flap between two similar ones
+//  - connected but a standby answers clearly faster (a quarter lower and 150ms+ better, seen
+//    twice; or way faster just once) = move to it. at most once a minute, so two similar
+//    proxies don't keep swapping places and every swap costs a reconnect
 //  - new network (wifi <-> mobile) = old pings are worthless, everything is re-checked at once
 //  - pool running dry = rescan the sources
 // nothing runs in background, only while the app is on screen.
 public final class KotWatch implements NotificationCenter.NotificationCenterDelegate {
 
     private static final long TICK_MS = 15_000;
-    private static final long CURRENT_EVERY_MS = 30_000;
+    private static final long CURRENT_EVERY_MS = 20_000;
     private static final long STANDBY_FRESH_MS = 90_000;
     private static final long FAILOVER_MS = 3_500;
     // a fresh proxy needs a moment for its first handshake, don't judge it right away
     private static final long GRACE_MS = 8_000;
-    private static final long LAG_MS = 2_500;
-    private static final long SWITCH_COOLDOWN_MS = 3 * 60_000;
+    // our probe is connect + handshake + one request, roughly three round trips
+    private static final long LAG_MS = 3_000;
+    // with no proxy at all give the direct connection a little longer, it may just be slow
+    private static final long DIRECT_GRACE_MS = 5_000;
+    private static final long SWITCH_COOLDOWN_MS = 60_000;
     private static final int STANDBYS = 3;
     private static final int RACE_SIZE = 6;
     private static final int MIN_HEALTHY = 6;
@@ -77,6 +81,41 @@ public final class KotWatch implements NotificationCenter.NotificationCenterDele
         return KotProxy.isEnabled() && SharedConfig.isProxyEnabled() && KotProxy.isOurs(SharedConfig.currentProxy);
     }
 
+    // we may pick a proxy: either one of ours is on, or none at all (fresh install, or telegram
+    // can't get through directly). a proxy the user added by hand is left alone
+    private static boolean canDrive() {
+        return KotProxy.isEnabled() && (!SharedConfig.isProxyEnabled() || KotProxy.isOurs(SharedConfig.currentProxy));
+    }
+
+    private static boolean stuck() {
+        int state = ConnectionsManager.getInstance(UserConfig.selectedAccount).getConnectionState();
+        return state == ConnectionsManager.ConnectionStateConnectingToProxy || state == ConnectionsManager.ConnectionStateConnecting;
+    }
+
+    // any switch, ours or KotProxy.apply turning the first one on
+    static void markSwitched() {
+        INSTANCE.lastSwitchAt = SystemClock.elapsedRealtime();
+        INSTANCE.lastCurrentCheckAt = INSTANCE.lastSwitchAt;
+        INSTANCE.strikes = 0;
+        INSTANCE.betterStreak = 0;
+    }
+
+    // the scan found working proxies. if we're still offline, don't wait for the stall timer
+    static void onPoolUpdated() {
+        if (!INSTANCE.started || !canDrive()) return;
+        if (!stuck()) {
+            // online already: the scan may have found something faster than what we sit on
+            SharedConfig.ProxyInfo cur = SharedConfig.currentProxy;
+            if (handlesRotation() && cur != null && KotStats.fresh(KotProxy.key(cur.settings), STANDBY_FRESH_MS)) {
+                INSTANCE.maybeUpgrade((long) KotStats.get(KotProxy.key(cur.settings)).ping);
+            }
+            return;
+        }
+        long since = SystemClock.elapsedRealtime() - INSTANCE.lastSwitchAt;
+        if (SharedConfig.isProxyEnabled() && since < GRACE_MS) return;
+        INSTANCE.failover("pool updated");
+    }
+
     public static void onForeground(boolean fg) {
         INSTANCE.foreground = fg;
         if (!INSTANCE.started) return;
@@ -101,7 +140,7 @@ public final class KotWatch implements NotificationCenter.NotificationCenterDele
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
         if (id != NotificationCenter.didUpdateConnectionState || account != UserConfig.selectedAccount) return;
-        if (!handlesRotation()) {
+        if (!canDrive()) {
             cancelFailover();
             return;
         }
@@ -110,7 +149,8 @@ public final class KotWatch implements NotificationCenter.NotificationCenterDele
             if (!failoverPending) {
                 failoverPending = true;
                 long sinceSwitch = SystemClock.elapsedRealtime() - lastSwitchAt;
-                AndroidUtilities.runOnUIThread(failover, Math.max(FAILOVER_MS, GRACE_MS - sinceSwitch));
+                long wait = SharedConfig.isProxyEnabled() ? Math.max(FAILOVER_MS, GRACE_MS - sinceSwitch) : DIRECT_GRACE_MS;
+                AndroidUtilities.runOnUIThread(failover, wait);
             }
         } else {
             // connected, updating, or no network at all (then switching won't help anyway)
@@ -201,25 +241,43 @@ public final class KotWatch implements NotificationCenter.NotificationCenterDele
 
     /* ---------- switching ---------- */
 
+    // both numbers come from the same probe, so they compare fairly
     private void maybeUpgrade(long curMs) {
-        SharedConfig.ProxyInfo best = bestFresh(SharedConfig.currentProxy, STANDBY_FRESH_MS);
+        SharedConfig.ProxyInfo best = fastestFresh(SharedConfig.currentProxy, STANDBY_FRESH_MS);
         if (best == null) {
             betterStreak = 0;
             return;
         }
         float bestPing = KotStats.get(KotProxy.key(best.settings)).ping;
-        // our own proxy is worth a few ms, it shows our group in the chat list
-        if (KotProxy.isOwn(SharedConfig.currentProxy)) curMs = Math.max(0, curMs - 150);
-        if (bestPing < curMs * 0.5f && curMs - bestPing > 300) betterStreak++;
-        else betterStreak = 0;
-        if (betterStreak >= 2 && SystemClock.elapsedRealtime() - lastSwitchAt > SWITCH_COOLDOWN_MS) {
+        float gain = curMs - bestPing;
+        boolean better = gain >= 150 && bestPing <= curMs * 0.75f;
+        boolean muchBetter = gain >= 400 && bestPing <= curMs * 0.6f;
+        betterStreak = better ? betterStreak + 1 : 0;
+        if ((betterStreak >= 2 || muchBetter) && SystemClock.elapsedRealtime() - lastSwitchAt > SWITCH_COOLDOWN_MS) {
             switchTo(best);
         }
     }
 
+    // lowest smoothed ping among the ones checked recently, not the overall score:
+    // here we only care about speed, they all just proved they work
+    private static SharedConfig.ProxyInfo fastestFresh(SharedConfig.ProxyInfo exclude, long maxAgeMs) {
+        SharedConfig.ProxyInfo best = null;
+        float bestPing = Float.MAX_VALUE;
+        for (SharedConfig.ProxyInfo info : ranked(exclude)) {
+            String k = KotProxy.key(info.settings);
+            if (!KotStats.fresh(k, maxAgeMs)) continue;
+            float ping = KotStats.get(k).ping;
+            if (ping < bestPing) {
+                bestPing = ping;
+                best = info;
+            }
+        }
+        return best;
+    }
+
     private void failover(String why) {
-        if (!handlesRotation() || !ApplicationLoader.isNetworkOnline()) return;
-        SharedConfig.ProxyInfo cur = SharedConfig.currentProxy;
+        if (!canDrive() || !ApplicationLoader.isNetworkOnline()) return;
+        SharedConfig.ProxyInfo cur = SharedConfig.isProxyEnabled() ? SharedConfig.currentProxy : null;
         if (cur != null) KotStats.fail(KotProxy.key(cur.settings));
         noteFailover();
 
@@ -249,7 +307,7 @@ public final class KotWatch implements NotificationCenter.NotificationCenterDele
                 if (!won[0] && ms > 0) {
                     won[0] = true;
                     racing = false;
-                    if (handlesRotation()) switchTo(info);
+                    if (canDrive() && (stuck() || handlesRotation())) switchTo(info);
                 }
                 if (left[0] == 0 && !won[0]) {
                     // everyone lost: the pool is stale for this network
@@ -261,13 +319,9 @@ public final class KotWatch implements NotificationCenter.NotificationCenterDele
     }
 
     private void switchTo(SharedConfig.ProxyInfo info) {
-        if (info == null || info == SharedConfig.currentProxy) return;
-        lastSwitchAt = SystemClock.elapsedRealtime();
-        lastCurrentCheckAt = lastSwitchAt;
-        strikes = 0;
-        betterStreak = 0;
+        if (info == null || (info == SharedConfig.currentProxy && SharedConfig.isProxyEnabled())) return;
         cancelFailover();
-        KotProxy.enable(info);
+        KotProxy.enable(info); // marks the switch time too
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxyChangedByRotation);
     }
 
