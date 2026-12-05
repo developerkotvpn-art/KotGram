@@ -162,11 +162,11 @@ public final class KotUpdate {
 
     /* ---------- the group ---------- */
 
-    private interface ChatCallback {
+    interface ChatCallback {
         void run(TLRPC.Chat chat);
     }
 
-    private static void withGroup(int account, ChatCallback done) {
+    static void withGroup(int account, ChatCallback done) {
         MessagesController mc = MessagesController.getInstance(account);
         TLObject known = mc.getUserOrChat(KotConfig.GROUP_USERNAME);
         if (known instanceof TLRPC.Chat) {

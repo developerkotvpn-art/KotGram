@@ -1765,6 +1765,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     private int lastRepliesCount;
     private float selectedBackgroundProgress;
     private boolean lastTranslated;
+    private boolean kotLastDeleted;
 
     public float viewTop;
     public int backgroundHeight;
@@ -6281,7 +6282,8 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 lastPostAuthor != messageObject.messageOwner.post_author ||
                 wasPinned != isPinned ||
                 newReply != lastReplyMessage ||
-                messageObject.translated != lastTranslated;
+                messageObject.translated != lastTranslated ||
+                com.kotgram.KotHistory.isDeleted(currentAccount, messageObject) != kotLastDeleted;
         boolean groupChanged = groupedMessages != currentMessagesGroup;
         boolean pollChanged = false;
 
@@ -6428,6 +6430,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             linkPreviewY = 0;
             factCheckY = 0;
             lastTranslated = messageObject.translated;
+            kotLastDeleted = com.kotgram.KotHistory.isDeleted(currentAccount, messageObject);
             lastSendState = messageObject.messageOwner.send_state;
             lastDeleteDate = messageObject.messageOwner.destroyTime;
             lastViewsCount = messageObject.messageOwner.views;
@@ -15777,6 +15780,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         if (currentMessageObject.isStakedDice()) {
             currentTimeString = TextUtils.concat("💎", StarsIntroActivity.formatTON(currentMessageObject.getStakedDiceAmount()), "  ", currentTimeString);
             currentTimeString = StarsIntroActivity.replaceDiamond(currentTimeString, 0.55f, null, 0, dp(-.33f), 1.05f);
+        }
+        if (com.kotgram.KotHistory.isDeleted(currentAccount, currentMessageObject)) {
+            currentTimeString = TextUtils.concat("удалено  ", currentTimeString);
         }
         final long starsPrice = currentMessageObject.getDialogId() < 0 ? getStarsPrice() : 0;
         if (starsPrice > 0) {

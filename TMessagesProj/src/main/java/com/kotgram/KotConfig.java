@@ -16,6 +16,10 @@ public final class KotConfig {
     public static final String GROUP_USERNAME = "stingeria";
     public static final int GROUP_TOPIC_ID = 467;
     public static final String GROUP_LINK = "https://t.me/stingeria/467";
+
+    // our vpn, the channel where it's posted
+    public static final String VPN_USERNAME = "c4tvpn";
+    public static final String VPN_LINK = "https://t.me/c4tvpn";
     // public repo, the row in settings is hidden while this is empty
     public static final String SOURCE_LINK = "https://github.com/developerkotvpn-art/KotGram";
 
@@ -30,6 +34,9 @@ public final class KotConfig {
             {"Argh94/Proxy-List@main/MTProto.txt", 2},
             {"ALIILAPRO/MTProtoProxy@main/mtproto.txt", 2},
             {"Grim1313/mtproto-for-telegram@master/all_proxies.txt", 2},
+            // socks5 checked by the collector. slower than mtproto as a rule, so they end up
+            // as spares, but on some networks they are the only thing that gets through
+            {"kort0881/telegram-proxy-collector@main/verified/socks5_proxies.txt", 1},
     };
 
     // pool = everything that passed a real check, visible = what goes into telegram's proxy list

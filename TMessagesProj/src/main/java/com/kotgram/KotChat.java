@@ -8,6 +8,7 @@ public final class KotChat {
 
     public static final String PAGE_UP = "chat_page_up";
     public static final String FAST_DOWNLOADS = "fast_downloads";
+    public static final String HIDE_STORIES = "hide_stories";
 
     private KotChat() {
     }
@@ -20,6 +21,11 @@ public final class KotChat {
     // when the server turns on its experimental loader, so the servers are fine with it
     public static boolean fastDownloads() {
         return KotProxy.prefs().getBoolean(FAST_DOWNLOADS, true);
+    }
+
+    // the round avatars above the chat list
+    public static boolean hideStories() {
+        return KotProxy.prefs().getBoolean(HIDE_STORIES, false);
     }
 
     public static void set(String key, boolean value) {

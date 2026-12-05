@@ -37,13 +37,17 @@ public final class KotWatch implements NotificationCenter.NotificationCenterDele
     private static final long TICK_MS = 15_000;
     private static final long CURRENT_EVERY_MS = 20_000;
     private static final long STANDBY_FRESH_MS = 90_000;
-    private static final long FAILOVER_MS = 3_500;
+    // no connection this long = switch. a working proxy reconnects in a second or two
+    private static final long FAILOVER_MS = 2_500;
     // a fresh proxy needs a moment for its first handshake, don't judge it right away
-    private static final long GRACE_MS = 8_000;
+    private static final long GRACE_MS = 4_500;
+    // while offline we look at the state every second, not only when it changes:
+    // after a switch it can stay "connecting to proxy" without a single new event
+    private static final long STALL_POLL_MS = 1_000;
     // our probe is connect + handshake + one request, roughly three round trips
     private static final long LAG_MS = 3_000;
     // with no proxy at all give the direct connection a little longer, it may just be slow
-    private static final long DIRECT_GRACE_MS = 5_000;
+    private static final long DIRECT_GRACE_MS = 4_000;
     private static final long SWITCH_COOLDOWN_MS = 60_000;
     private static final int STANDBYS = 3;
     private static final int RACE_SIZE = 6;
@@ -58,16 +62,14 @@ public final class KotWatch implements NotificationCenter.NotificationCenterDele
     private int strikes;
     private int betterStreak;
     private int tickNo;
-    private boolean failoverPending;
+    private long stuckSince;
+    private boolean stallLoopOn;
     private boolean racing;
     private String networkKey;
     private final List<Long> recentFailovers = new ArrayList<>();
 
     private final Runnable tick = this::tick;
-    private final Runnable failover = () -> {
-        failoverPending = false;
-        failover("stall");
-    };
+    private final Runnable stallLoop = this::stallLoop;
 
     private KotWatch() {
     }
@@ -84,7 +86,8 @@ public final class KotWatch implements NotificationCenter.NotificationCenterDele
     // we may pick a proxy: either one of ours is on, or none at all (fresh install, or telegram
     // can't get through directly). a proxy the user added by hand is left alone
     private static boolean canDrive() {
-        return KotProxy.isEnabled() && (!SharedConfig.isProxyEnabled() || KotProxy.isOurs(SharedConfig.currentProxy));
+        return KotProxy.isEnabled() && !KotProxy.pausedForVpn()
+                && (!SharedConfig.isProxyEnabled() || KotProxy.isOurs(SharedConfig.currentProxy));
     }
 
     private static boolean stuck() {
@@ -124,6 +127,7 @@ public final class KotWatch implements NotificationCenter.NotificationCenterDele
             // coming back after a while: the network may be different, check before the user notices
             INSTANCE.quickHealth();
             AndroidUtilities.runOnUIThread(INSTANCE.tick, TICK_MS);
+            if (canDrive() && stuck()) INSTANCE.startStallLoop();
         }
     }
 
@@ -144,25 +148,45 @@ public final class KotWatch implements NotificationCenter.NotificationCenterDele
             cancelFailover();
             return;
         }
-        int state = ConnectionsManager.getInstance(account).getConnectionState();
-        if (state == ConnectionsManager.ConnectionStateConnectingToProxy || state == ConnectionsManager.ConnectionStateConnecting) {
-            if (!failoverPending) {
-                failoverPending = true;
-                long sinceSwitch = SystemClock.elapsedRealtime() - lastSwitchAt;
-                long wait = SharedConfig.isProxyEnabled() ? Math.max(FAILOVER_MS, GRACE_MS - sinceSwitch) : DIRECT_GRACE_MS;
-                AndroidUtilities.runOnUIThread(failover, wait);
-            }
+        if (stuck()) {
+            if (stuckSince == 0) stuckSince = SystemClock.elapsedRealtime();
+            startStallLoop();
         } else {
             // connected, updating, or no network at all (then switching won't help anyway)
             cancelFailover();
-            if (state == ConnectionsManager.ConnectionStateConnected) strikes = 0;
+            if (ConnectionsManager.getInstance(account).getConnectionState() == ConnectionsManager.ConnectionStateConnected) strikes = 0;
         }
     }
 
+    private void startStallLoop() {
+        if (stallLoopOn) return;
+        stallLoopOn = true;
+        AndroidUtilities.runOnUIThread(stallLoop, STALL_POLL_MS);
+    }
+
+    private void stallLoop() {
+        stallLoopOn = false;
+        if (!foreground || !canDrive() || !stuck()) {
+            stuckSince = 0;
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (stuckSince == 0) stuckSince = now;
+        long deadline = SharedConfig.isProxyEnabled()
+                ? Math.max(stuckSince + FAILOVER_MS, lastSwitchAt + GRACE_MS)
+                : stuckSince + DIRECT_GRACE_MS;
+        if (now >= deadline && !racing) {
+            stuckSince = now; // the next one only after another full wait
+            failover("stall");
+        }
+        startStallLoop();
+    }
+
     private void cancelFailover() {
-        if (failoverPending) {
-            AndroidUtilities.cancelRunOnUIThread(failover);
-            failoverPending = false;
+        stuckSince = 0;
+        if (stallLoopOn) {
+            AndroidUtilities.cancelRunOnUIThread(stallLoop);
+            stallLoopOn = false;
         }
     }
 
@@ -173,6 +197,8 @@ public final class KotWatch implements NotificationCenter.NotificationCenterDele
         if (!foreground || !KotProxy.isEnabled()) return;
         try {
             tickNo++;
+            // safety net, in case the connection state event never came
+            if (canDrive() && stuck()) startStallLoop();
             if (handlesRotation()) {
                 watchCurrent();
                 warmStandbys();
@@ -320,8 +346,8 @@ public final class KotWatch implements NotificationCenter.NotificationCenterDele
 
     private void switchTo(SharedConfig.ProxyInfo info) {
         if (info == null || (info == SharedConfig.currentProxy && SharedConfig.isProxyEnabled())) return;
-        cancelFailover();
         KotProxy.enable(info); // marks the switch time too
+        stuckSince = 0;
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxyChangedByRotation);
     }
 
@@ -391,6 +417,9 @@ public final class KotWatch implements NotificationCenter.NotificationCenterDele
 
     private void onNetwork(String key) {
         if (key.equals(networkKey)) return;
+        // a vpn (KOT VPN or any other) already takes telegram out of the country,
+        // a proxy on top of it only adds a second hop and lag
+        KotProxy.setVpnActive(key.equals("vpn"));
         boolean first = networkKey == null;
         networkKey = key;
         if (first) return;

@@ -12715,6 +12715,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         boolean newVisibility;
         if (communityId != 0) {
             newVisibility = false;
+        } else if (com.kotgram.KotChat.hideStories()) {
+            newVisibility = false;
+            onlySelfStories = false;
         } else if (isArchive()) {
             newVisibility = !getStoriesController().getHiddenList().isEmpty();
         } else {

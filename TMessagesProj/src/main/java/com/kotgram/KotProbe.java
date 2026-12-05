@@ -77,70 +77,122 @@ public final class KotProbe {
                 if (!readServerHello(in, key, digest)) return -1;
             }
 
-            // obfuscated2 header, the same rules as tgnet's Connection.cpp
-            byte[] init = new byte[64];
-            while (true) {
-                RANDOM.nextBytes(init);
-                int v = le32(init, 0), v2 = le32(init, 4);
-                if (tls) break;
-                if ((init[0] & 0xff) != 0xef && v != 0x44414548 && v != 0x54534f50 && v != 0x20544547
-                        && v != 0x4954504f && v != 0xeeeeeeee && v != 0xdddddddd && v != 0x02010316 && v2 != 0) {
-                    break;
-                }
+            return mtproto(in, out, key, tag, tls) ? Math.max(1, elapsed(start)) : -1;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    // obfuscated transport + req_pq_multi -> resPQ. key == null means no secret (socks)
+    private static boolean mtproto(InputStream in, OutputStream out, byte[] key, int tag, boolean tls) throws Exception {
+        // obfuscated2 header, the same rules as tgnet's Connection.cpp
+        byte[] init = new byte[64];
+        while (true) {
+            RANDOM.nextBytes(init);
+            int v = le32(init, 0), v2 = le32(init, 4);
+            if (tls) break;
+            if ((init[0] & 0xff) != 0xef && v != 0x44414548 && v != 0x54534f50 && v != 0x20544547
+                    && v != 0x4954504f && v != 0xeeeeeeee && v != 0xdddddddd && v != 0x02010316 && v2 != 0) {
+                break;
             }
-            init[56] = init[57] = init[58] = init[59] = (byte) tag;
+        }
+        init[56] = init[57] = init[58] = init[59] = (byte) tag;
+        if (key != null) {
+            // only the proxy reads the dc number, a direct (socks) connection already picked it
             init[60] = (byte) (DC & 0xff);
             init[61] = (byte) ((DC >> 8) & 0xff);
+        }
 
-            byte[] fwd = Arrays.copyOfRange(init, 8, 56);
-            byte[] rev = new byte[48];
-            for (int i = 0; i < 48; i++) rev[i] = init[55 - i];
-            Cipher enc = ctr(sha256(Arrays.copyOfRange(fwd, 0, 32), key), Arrays.copyOfRange(fwd, 32, 48));
-            Cipher dec = ctr(sha256(Arrays.copyOfRange(rev, 0, 32), key), Arrays.copyOfRange(rev, 32, 48));
-            byte[] encInit = enc.update(init);
-            System.arraycopy(encInit, 56, init, 56, 8);
+        byte[] fwd = Arrays.copyOfRange(init, 8, 56);
+        byte[] rev = new byte[48];
+        for (int i = 0; i < 48; i++) rev[i] = init[55 - i];
+        Cipher enc = ctr(key == null ? Arrays.copyOfRange(fwd, 0, 32) : sha256(Arrays.copyOfRange(fwd, 0, 32), key), Arrays.copyOfRange(fwd, 32, 48));
+        Cipher dec = ctr(key == null ? Arrays.copyOfRange(rev, 0, 32) : sha256(Arrays.copyOfRange(rev, 0, 32), key), Arrays.copyOfRange(rev, 32, 48));
+        byte[] encInit = enc.update(init);
+        System.arraycopy(encInit, 56, init, 56, 8);
 
-            // req_pq_multi, unencrypted message
-            byte[] nonce = new byte[16];
-            RANDOM.nextBytes(nonce);
-            byte[] msg = new byte[40];
-            long ms = System.currentTimeMillis();
-            long msgId = ((ms / 1000L) << 32) | (((ms % 1000L) << 22) & 0xfffffffcL);
-            putLe64(msg, 8, msgId);
-            putLe32(msg, 16, 20);
-            putLe32(msg, 20, 0xbe7e8ef1);
-            System.arraycopy(nonce, 0, msg, 24, 16);
+        // req_pq_multi, unencrypted message
+        byte[] nonce = new byte[16];
+        RANDOM.nextBytes(nonce);
+        byte[] msg = new byte[40];
+        long ms = System.currentTimeMillis();
+        long msgId = ((ms / 1000L) << 32) | (((ms % 1000L) << 22) & 0xfffffffcL);
+        putLe64(msg, 8, msgId);
+        putLe32(msg, 16, 20);
+        putLe32(msg, 20, 0xbe7e8ef1);
+        System.arraycopy(nonce, 0, msg, 24, 16);
 
-            int pad = tag == 0xdd ? RANDOM.nextInt(16) : 0;
-            byte[] packet = new byte[4 + msg.length + pad];
-            putLe32(packet, 0, msg.length + pad);
-            System.arraycopy(msg, 0, packet, 4, msg.length);
-            if (pad > 0) {
-                byte[] p = new byte[pad];
-                RANDOM.nextBytes(p);
-                System.arraycopy(p, 0, packet, 4 + msg.length, pad);
-            }
-            byte[] body = concat(init, enc.update(packet));
+        int pad = tag == 0xdd ? RANDOM.nextInt(16) : 0;
+        byte[] packet = new byte[4 + msg.length + pad];
+        putLe32(packet, 0, msg.length + pad);
+        System.arraycopy(msg, 0, packet, 4, msg.length);
+        if (pad > 0) {
+            byte[] p = new byte[pad];
+            RANDOM.nextBytes(p);
+            System.arraycopy(p, 0, packet, 4 + msg.length, pad);
+        }
+        byte[] body = concat(init, enc.update(packet));
 
-            if (tls) {
-                ByteArrayOutputStream b = new ByteArrayOutputStream();
-                b.write(new byte[]{0x14, 0x03, 0x03, 0x00, 0x01, 0x01, 0x17, 0x03, 0x03});
-                b.write((body.length >> 8) & 0xff);
-                b.write(body.length & 0xff);
-                b.write(body);
-                out.write(b.toByteArray());
-            } else {
-                out.write(body);
-            }
+        if (tls) {
+            ByteArrayOutputStream b = new ByteArrayOutputStream();
+            b.write(new byte[]{0x14, 0x03, 0x03, 0x00, 0x01, 0x01, 0x17, 0x03, 0x03});
+            b.write((body.length >> 8) & 0xff);
+            b.write(body.length & 0xff);
+            b.write(body);
+            out.write(b.toByteArray());
+        } else {
+            out.write(body);
+        }
+        out.flush();
+
+        Reader r = new Reader(in, tls, dec);
+        int len = le32(r.read(4), 0);
+        if (len < 40 || len > 1024) return false; // a short packet is an error code from the dc
+        byte[] resp = r.read(40);
+        if (le32(resp, 20) != 0x05162463) return false;
+        if (!Arrays.equals(Arrays.copyOfRange(resp, 24, 40), nonce)) return false;
+        return true;
+    }
+
+    // socks5: the proxy opens a plain tcp connection to the dc, then it's the usual obfuscated
+    // transport without a secret, exactly what telegram does over socks
+    public static long probeSocks(String host, int port, String user, String pass, int timeoutMs) {
+        long start = System.nanoTime();
+        try (Socket socket = new Socket()) {
+            socket.setTcpNoDelay(true);
+            socket.connect(new InetSocketAddress(host, port), timeoutMs);
+            socket.setSoTimeout(Math.max(500, timeoutMs - elapsed(start)));
+            InputStream in = socket.getInputStream();
+            OutputStream out = socket.getOutputStream();
+            boolean auth = user != null && !user.isEmpty();
+            out.write(auth ? new byte[]{5, 2, 0, 2} : new byte[]{5, 1, 0});
             out.flush();
-
-            Reader r = new Reader(in, tls, dec);
-            int len = le32(r.read(4), 0);
-            if (len < 40 || len > 1024) return -1; // a short packet is an error code from the dc
-            byte[] resp = r.read(40);
-            if (le32(resp, 20) != 0x05162463) return -1;
-            if (!Arrays.equals(Arrays.copyOfRange(resp, 24, 40), nonce)) return -1;
-            return Math.max(1, elapsed(start));
+            byte[] m = readFully(in, 2);
+            if (m[0] != 5) return -1;
+            if (m[1] == 2) {
+                if (!auth) return -1;
+                byte[] u = user.getBytes("UTF-8"), p = (pass == null ? "" : pass).getBytes("UTF-8");
+                ByteArrayOutputStream b = new ByteArrayOutputStream();
+                b.write(1);
+                b.write(u.length);
+                b.write(u);
+                b.write(p.length);
+                b.write(p);
+                out.write(b.toByteArray());
+                out.flush();
+                if (readFully(in, 2)[1] != 0) return -1;
+            } else if (m[1] != 0) {
+                return -1;
+            }
+            // connect to dc2 by ip
+            out.write(new byte[]{5, 1, 0, 1, (byte) 149, (byte) 154, (byte) 167, 51, 1, (byte) 187});
+            out.flush();
+            byte[] r = readFully(in, 4);
+            if (r[0] != 5 || r[1] != 0) return -1;
+            int skip = r[3] == 1 ? 4 : r[3] == 4 ? 16 : r[3] == 3 ? (readFully(in, 1)[0] & 0xff) : -1;
+            if (skip < 0) return -1;
+            readFully(in, skip + 2);
+            return mtproto(in, out, null, 0xee, false) ? Math.max(1, elapsed(start)) : -1;
         } catch (Exception e) {
             return -1;
         }

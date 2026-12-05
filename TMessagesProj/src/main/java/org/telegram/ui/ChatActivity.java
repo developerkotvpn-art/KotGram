@@ -1276,6 +1276,8 @@ public class ChatActivity extends BaseFragment implements
     public final static int OPTION_VIEW_REPLIES_OR_THREAD = 27;
     public final static int OPTION_STATISTICS = 28;
     public final static int OPTION_TRANSLATE = 29;
+    // KotGram, far from telegram's numbers so a future option can't collide
+    public final static int OPTION_KOT_EDITS = 2001;
     public final static int OPTION_TRANSCRIBE = 30;
     public final static int OPTION_HIDE_SPONSORED_MESSAGE = 31;
     public final static int OPTION_VIEW_IN_TOPIC = 32;
@@ -10073,7 +10075,7 @@ public class ChatActivity extends BaseFragment implements
         translateButton = new TranslateButton(getContext(), this, themeDelegate) {
             @Override
             protected void onButtonClick() {
-                if (getUserConfig().isPremium() || currentChat != null && currentChat.autotranslation) {
+                if (com.kotgram.KotTranslate.unlocked(currentAccount) || currentChat != null && currentChat.autotranslation) {
                     getMessagesController().getTranslateController().toggleTranslatingDialog(getDialogId());
                 } else {
                     MessagesController.getNotificationsSettings(currentAccount).edit().putInt("dialog_show_translate_count" + getDialogId(), 14).commit();
@@ -34993,12 +34995,43 @@ public class ChatActivity extends BaseFragment implements
         MediaController.saveFile(path, getParentActivity(), messageObject.isVideo() ? 1 : 0, null, null);
     }
 
+    // KotGram: every saved version of the message, oldest on top, the current text last
+    private void showKotEdits(MessageObject message) {
+        if (message == null || getParentActivity() == null) return;
+        java.util.ArrayList<com.kotgram.KotHistory.Version> versions = com.kotgram.KotHistory.getEdits(currentAccount, message.getDialogId(), message.getId());
+        if (versions.isEmpty()) return;
+        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("d MMM, HH:mm", new java.util.Locale("ru"));
+        android.text.SpannableStringBuilder text = new android.text.SpannableStringBuilder();
+        for (com.kotgram.KotHistory.Version v : versions) {
+            appendKotVersion(text, fmt.format(new java.util.Date(v.date * 1000L)), v.text);
+        }
+        String now = message.messageOwner != null ? message.messageOwner.message : null;
+        appendKotVersion(text, "сейчас", now);
+        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), getResourceProvider());
+        builder.setTitle("История изменений");
+        builder.setMessage(text);
+        builder.setPositiveButton("Закрыть", null);
+        showDialog(builder.create());
+    }
+
+    private static void appendKotVersion(android.text.SpannableStringBuilder out, String when, String body) {
+        if (out.length() > 0) out.append("\n\n");
+        int start = out.length();
+        out.append(when);
+        out.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), start, out.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        out.append("\n").append(body == null ? "" : body);
+    }
+
     private void processSelectedOption(int option) {
         if (selectedObject == null || getParentActivity() == null) {
             return;
         }
         boolean preserveDim = false;
         switch (option) {
+            case OPTION_KOT_EDITS: {
+                showKotEdits(selectedObject);
+                break;
+            }
             case OPTION_RETRY: {
                 final MessageObject object = selectedObject;
                 final MessageObject.GroupedMessages group = selectedObjectGroup;
@@ -47376,6 +47409,11 @@ public class ChatActivity extends BaseFragment implements
                     options.add(OPTION_TRANSLATE);
                     icons.add(R.drawable.msg_translate);
                 }
+                if (com.kotgram.KotHistory.hasEdits(currentAccount, selectedObject)) {
+                    items.add("История изменений");
+                    options.add(OPTION_KOT_EDITS);
+                    icons.add(R.drawable.msg_recent);
+                }
                 if (message.canEditMessage(currentChat) && message.type != MessageObject.TYPE_POLL || chatMode == MODE_WELCOME_MESSAGES) {
                     items.add(LocaleController.getString(R.string.Edit));
                     options.add(OPTION_EDIT);
@@ -47740,6 +47778,11 @@ public class ChatActivity extends BaseFragment implements
                     items.add(LocaleController.getString(R.string.TranslateMessage));
                     options.add(OPTION_TRANSLATE);
                     icons.add(R.drawable.msg_translate);
+                }
+                if (com.kotgram.KotHistory.hasEdits(currentAccount, selectedObject)) {
+                    items.add("История изменений");
+                    options.add(OPTION_KOT_EDITS);
+                    icons.add(R.drawable.msg_recent);
                 }
                 if (allowEdit || chatMode == MODE_WELCOME_MESSAGES) {
                     items.add(LocaleController.getString(R.string.Edit));

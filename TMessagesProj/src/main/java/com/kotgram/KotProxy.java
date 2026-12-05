@@ -46,7 +46,7 @@ public final class KotProxy {
     // no point probing the whole internet, 600 gives plenty of good ones
     private static final int MAX_PROBES = 600;
     // no full rescan more often than this, even if everything looks dead
-    private static final long MIN_RESCAN_GAP = 10 * 60 * 1000L;
+    private static final long MIN_RESCAN_GAP = 2 * 60 * 1000L;
 
     private static boolean started;
     private static volatile boolean checking;
@@ -255,6 +255,9 @@ public final class KotProxy {
 
     // all-zero secrets, empty hosts and such are junk that only wastes a check
     private static boolean looksSane(ProxySettings s) {
+        if (s.getType() == ProxySettings.Type.SOCKS5) {
+            return s.getPort() > 0 && s.getPort() < 65536 && !TextUtils.isEmpty(s.getAddress());
+        }
         String secret = s.getSecret();
         if (TextUtils.isEmpty(secret) || secret.length() < 32) return false;
         if (secret.replace("0", "").isEmpty()) return false;
@@ -268,7 +271,7 @@ public final class KotProxy {
         String k = key(s);
         if (!inFlight.add(k)) return -1;
         try {
-            long ms = KotProbe.probe(s.getAddress(), s.getPort(), s.getSecret(), PROBE_TIMEOUT);
+            long ms = probeAny(s);
             if (ms > 0) KotStats.ok(k, ms);
             else KotStats.fail(k);
             return ms;
@@ -286,11 +289,18 @@ public final class KotProxy {
         quick.execute(() -> cb.run(probeNow(s)));
     }
 
+    private static long probeAny(ProxySettings s) {
+        if (s.getType() == ProxySettings.Type.SOCKS5) {
+            return KotProbe.probeSocks(s.getAddress(), s.getPort(), s.getUser(), s.getPassword(), PROBE_TIMEOUT);
+        }
+        return KotProbe.probe(s.getAddress(), s.getPort(), s.getSecret(), PROBE_TIMEOUT);
+    }
+
     // telegram's own checkProxy lands here for mtproto proxies (proxy list, links, rotation).
     // the native one is stuck until the app has a session, which is exactly when we need it
     public static void checkForTelegram(ProxySettings s, org.telegram.tgnet.RequestTimeDelegate delegate) {
         quick.execute(() -> {
-            long ms = KotProbe.probe(s.getAddress(), s.getPort(), s.getSecret(), PROBE_TIMEOUT);
+            long ms = probeAny(s);
             String k = key(s);
             if (ms > 0) KotStats.ok(k, ms);
             else KotStats.fail(k);
@@ -365,8 +375,9 @@ public final class KotProxy {
             if (line.isEmpty() || line.startsWith("#")) continue;
             try {
                 ProxySettings s = ProxySettings.fromUri(Uri.parse(line));
-                // only mtproto, socks lists need a login and web proxies have no port to ping
-                if (s != null && s.isValid() && s.getType() == ProxySettings.Type.MTPROTO) out.add(s);
+                // mtproto and socks5. web proxies (tg://webproxy) go through a web page in a
+                // webview, there are no public lists of them anyway
+                if (s != null && s.isValid() && (s.getType() == ProxySettings.Type.MTPROTO || s.getType() == ProxySettings.Type.SOCKS5)) out.add(s);
             } catch (Exception ignore) {
                 // lists are full of junk lines, not worth logging each one
             }
@@ -416,10 +427,39 @@ public final class KotProxy {
         }
 
         if (SharedConfig.isProxyEnabled()) return; // already on some proxy (ours or user's own), leave it
+        if (pausedForVpn()) return;
         // turn on by ourselves only once, after that it's the user's call
         if (!force && p.getBoolean("proxy_auto_done", false)) return;
         p.edit().putBoolean("proxy_auto_done", true).apply();
         enable(first);
+    }
+
+    /* ---------- pause while a vpn is on ---------- */
+
+    private static boolean vpnActive;
+
+    public static boolean pausedForVpn() {
+        return vpnActive && prefs().getBoolean("vpn_paused", false);
+    }
+
+    static void setVpnActive(boolean vpn) {
+        vpnActive = vpn;
+        SharedPreferences p = prefs();
+        if (vpn) {
+            // only our own proxy steps aside, one the user added by hand stays as it is
+            if (!isEnabled() || !SharedConfig.isProxyEnabled() || !isOurs(SharedConfig.currentProxy)) return;
+            p.edit().putBoolean("vpn_paused", true).apply();
+            MessagesController.getGlobalMainSettings().edit().putBoolean("proxy_enabled", false).commit();
+            ConnectionsManager.setProxySettings(false, SharedConfig.currentProxy.settings);
+            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
+        } else if (p.getBoolean("vpn_paused", false)) {
+            p.edit().putBoolean("vpn_paused", false).apply();
+            if (!isEnabled() || SharedConfig.isProxyEnabled()) return;
+            // back to the proxy we had, the watcher moves on if it died meanwhile
+            SharedConfig.ProxyInfo back = SharedConfig.currentProxy != null && isOurs(SharedConfig.currentProxy)
+                    ? SharedConfig.currentProxy : (ours().isEmpty() ? null : ours().get(0));
+            if (back != null) enable(back);
+        }
     }
 
     static void enable(SharedConfig.ProxyInfo info) {

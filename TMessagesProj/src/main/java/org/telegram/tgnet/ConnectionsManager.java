@@ -414,8 +414,9 @@ public class ConnectionsManager extends BaseController {
 
     public int sendRequest(final TLObject object, final RequestDelegate onComplete, final RequestDelegateTimestamp onCompleteTimestamp, final QuickAckDelegate onQuickAck, final WriteToSocketDelegate onWriteToSocket, final int flags, final int datacenterId, final int connectionType, final boolean immediate) {
         final int requestToken = lastRequestToken.getAndIncrement();
+        final RequestDelegate onCompleteKot = com.kotgram.KotTranslate.wrap(object, onComplete); // free translation fallback
         Utilities.stageQueue.postRunnable(() -> {
-            sendRequestInternal(object, onComplete, onCompleteTimestamp, onQuickAck, onWriteToSocket, flags, datacenterId, connectionType, immediate, requestToken);
+            sendRequestInternal(object, onCompleteKot, onCompleteTimestamp, onQuickAck, onWriteToSocket, flags, datacenterId, connectionType, immediate, requestToken);
         });
         return requestToken;
     }
@@ -799,7 +800,7 @@ public class ConnectionsManager extends BaseController {
             WebProxyConnectionTester.getInstance().checkProxy(settings, requestTimeDelegate, this::checkWebProxyInternal);
             return 0;
         }
-        if (settings.getType() == ProxySettings.Type.MTPROTO) {
+        if (settings.getType() == ProxySettings.Type.MTPROTO || settings.getType() == ProxySettings.Type.SOCKS5) {
             // kotgram: checked by hand, works even before the app has a session
             com.kotgram.KotProxy.checkForTelegram(settings, requestTimeDelegate);
             return 0;

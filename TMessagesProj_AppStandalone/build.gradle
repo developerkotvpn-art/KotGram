@@ -115,7 +115,8 @@ android {
                 if (project.hasProperty("kotAbi")) {
                     abiFilters(*project.property("kotAbi").split(","))
                 } else {
-                    abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"
+                    // real phones only: 64-bit and the older 32-bit ones. x86 is for emulators
+                    abiFilters "armeabi-v7a", "arm64-v8a"
                 }
             }
             sourceSets.standalone {

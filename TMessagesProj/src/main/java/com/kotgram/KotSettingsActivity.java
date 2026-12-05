@@ -1,6 +1,7 @@
 package com.kotgram;
 
 import android.content.Context;
+import android.os.Build;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
@@ -10,6 +11,7 @@ import androidx.annotation.Nullable;
 import org.telegram.messenger.BuildVars;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
+import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.messenger.browser.Browser;
 import org.telegram.ui.ActionBar.ActionBar;
@@ -48,6 +50,11 @@ public class KotSettingsActivity extends BaseFragment implements NotificationCen
     private static final int ID_FAST_DL = 40;
     private static final int ID_HD = 41;
     private static final int ID_UPDATE = 50;
+    private static final int ID_VPN = 51;
+    private static final int ID_KEEP_DELETED = 60;
+    private static final int ID_KEEP_EDITS = 61;
+    private static final int ID_HIDE_STORIES = 70;
+    private static final int ID_SYSTEM_FONT = 71;
 
     private boolean checkingUpdate;
 
@@ -115,6 +122,18 @@ public class KotSettingsActivity extends BaseFragment implements NotificationCen
         }
         items.add(UItem.asShadow("Чтобы закрыть чат паролем, зажми его в списке, нажми три точки сверху и выбери «Пароль»."));
 
+        items.add(UItem.asHeader("История сообщений"));
+        items.add(UItem.asCheck(ID_KEEP_DELETED, "Сохранять удалённые").setChecked(KotHistory.keepDeleted()));
+        items.add(UItem.asCheck(ID_KEEP_EDITS, "Сохранять историю изменений").setChecked(KotHistory.keepEdits()));
+        items.add(UItem.asShadow("Если собеседник удалит сообщение, у тебя оно останется с пометкой «удалено». Старые версии изменённых сообщений видны в меню сообщения, пункт «История изменений». Всё хранится только на этом телефоне."));
+
+        items.add(UItem.asHeader("Внешний вид"));
+        items.add(UItem.asCheck(ID_HIDE_STORIES, "Скрыть истории над чатами").setChecked(KotChat.hideStories()));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            items.add(UItem.asCheck(ID_SYSTEM_FONT, "Системный шрифт для заголовков").setChecked(SharedConfig.useSystemBoldFont));
+        }
+        items.add(UItem.asShadow("Шрифт поменяется полностью после перезапуска приложения."));
+
         items.add(UItem.asHeader("Профиль"));
         items.add(UItem.asCheck(ID_SHOW_ID, "Показывать ID").setChecked(KotProfile.on(KotProfile.SHOW_ID)));
         items.add(UItem.asCheck(ID_SHOW_REG, "Примерная дата регистрации").setChecked(KotProfile.on(KotProfile.SHOW_REG)));
@@ -129,7 +148,8 @@ public class KotSettingsActivity extends BaseFragment implements NotificationCen
         items.add(UItem.asHeader("Сообщество"));
         items.add(UItem.asButton(ID_GROUP, "Группа KotGram", "@" + KotConfig.GROUP_USERNAME));
         items.add(UItem.asButton(ID_UPDATE, "Проверить обновления", checkingUpdate ? "проверяю…" : KotConfig.VERSION));
-        items.add(UItem.asShadow("Новости и поддержка. Новые версии выходят в группе, KotGram сам их находит и предлагает поставить."));
+        items.add(UItem.asButton(ID_VPN, "KOT VPN", "@" + KotConfig.VPN_USERNAME));
+        items.add(UItem.asShadow("Новости и поддержка. Новые версии выходят в группе, KotGram сам их находит и предлагает поставить. KOT VPN — наш бесплатный VPN для всего телефона, от тех же авторов."));
 
         items.add(UItem.asShadow(KotConfig.APP_NAME + " " + KotConfig.VERSION + ", основан на Telegram " + BuildVars.BUILD_VERSION_STRING));
     }
@@ -201,6 +221,24 @@ public class KotSettingsActivity extends BaseFragment implements NotificationCen
                 break;
             case ID_HD:
                 flip(view, KotChat.hdPhotos(), KotChat::setHdPhotos);
+                break;
+            case ID_VPN:
+                Browser.openUrl(getParentActivity(), KotConfig.VPN_LINK);
+                break;
+            case ID_KEEP_DELETED:
+                flip(view, KotHistory.keepDeleted(), KotHistory::setKeepDeleted);
+                break;
+            case ID_KEEP_EDITS:
+                flip(view, KotHistory.keepEdits(), KotHistory::setKeepEdits);
+                break;
+            case ID_HIDE_STORIES:
+                flip(view, KotChat.hideStories(), v -> {
+                    KotChat.set(KotChat.HIDE_STORIES, v);
+                    NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.storiesUpdated);
+                });
+                break;
+            case ID_SYSTEM_FONT:
+                flip(view, SharedConfig.useSystemBoldFont, v -> SharedConfig.toggleUseSystemBoldFont());
                 break;
         }
     }
