@@ -4784,6 +4784,11 @@ public class LocaleController {
         final Context context = ApplicationLoader.applicationContext;
         String value;
 
+        // kotgram: cloud strings would bring "Telegram" back
+        if (stringRes == R.string.AppName || "AppName".equals(key)) {
+            return com.kotgram.KotConfig.APP_NAME;
+        }
+
         if (BuildVars.USE_CLOUD_STRINGS) {
             value = localizationExternal.getByResNameOrResId(context, key, stringRes);
             if (value != null) {

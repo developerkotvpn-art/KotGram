@@ -2242,6 +2242,8 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                 promoDialog = true;
                 if (messagesController.promoDialogType == MessagesController.PROMO_TYPE_PROXY) {
                     timeString = getString(R.string.UseProxySponsor);
+                } else if (com.kotgram.KotPromo.isOurs(currentDialogId)) {
+                    timeString = com.kotgram.KotConfig.APP_NAME;
                 } else if (messagesController.promoDialogType == MessagesController.PROMO_TYPE_PSA) {
                     timeString = getString("PsaType_" + messagesController.promoPsaType);
                     if (TextUtils.isEmpty(timeString)) {
@@ -2821,6 +2823,13 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
             }
         } catch (Exception e) {
             FileLog.e(e);
+        }
+
+        // kotgram: locked chat, the list must not leak what's inside
+        if (com.kotgram.KotLock.isLocked(currentAccount, currentDialogId)) {
+            messageString = "Чат защищён паролем";
+            messageNameString = null;
+            thumbsCount = 0;
         }
 
         try {

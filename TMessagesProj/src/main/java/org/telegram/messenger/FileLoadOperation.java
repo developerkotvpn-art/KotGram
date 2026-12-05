@@ -299,7 +299,8 @@ public class FileLoadOperation {
     }
 
     private void updateParams() {
-        if ((preloadPrefixSize > 0 || MessagesController.getInstance(currentAccount).config.getfileExperimentalParams.get()) && !forceSmallChunk) {
+        final boolean kotFast = com.kotgram.KotChat.fastDownloads(); // kotgram: same numbers as telegram's experimental loader
+        if ((preloadPrefixSize > 0 || kotFast || MessagesController.getInstance(currentAccount).config.getfileExperimentalParams.get()) && !forceSmallChunk) {
             downloadChunkSizeBig = 1024 * 512;
             maxDownloadRequests = 8;
             maxDownloadRequestsBig = 8;

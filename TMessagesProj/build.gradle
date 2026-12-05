@@ -155,6 +155,16 @@ android {
     defaultConfig {
         minSdk 23
 
+        // api keys live in local.properties (or env on CI), never in git
+        def apiId = getProps("KOTGRAM_API_ID") ?: System.getenv("KOTGRAM_API_ID") ?: "4"
+        def apiHash = getProps("KOTGRAM_API_HASH") ?: System.getenv("KOTGRAM_API_HASH") ?: "014b35b6184100b085b0d0572f9b5103"
+        buildConfigField "int", "KOTGRAM_API_ID", apiId
+        buildConfigField "String", "KOTGRAM_API_HASH", "\"" + apiHash + "\""
+        def ownProxy = getProps("KOTGRAM_OWN_PROXY") ?: System.getenv("KOTGRAM_OWN_PROXY") ?: ""
+        buildConfigField "String", "KOTGRAM_OWN_PROXY", "\"" + ownProxy + "\""
+        // our own version, separate from telegram's versionCode (that one also goes to the servers)
+        buildConfigField "String", "KOTGRAM_VERSION", "\"" + KOTGRAM_VERSION_NAME + "\""
+
         vectorDrawables.generatedDensities = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi']
 
         multiDexEnabled true

@@ -593,6 +593,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private ActionBarMenuSubItem clearItem;
     @Nullable
     private ActionBarMenuSubItem readItem;
+    private ActionBarMenuSubItem kotLockItem;
     @Nullable
     private ActionBarMenuSubItem blockItem;
 
@@ -716,6 +717,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private final static int add_to_folder = 109;
     private final static int remove_from_folder = 110;
     private final static int community_ungroup = 111;
+    private final static int kot_lock = 140;
 
     private final static int ARCHIVE_ITEM_STATE_PINNED = 0;
     private final static int ARCHIVE_ITEM_STATE_SHOWED = 1;
@@ -3968,6 +3970,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                         undoView.showWithAction(did, UndoView.ACTION_REMOVED_FROM_FOLDER, neverShow.size(), filter, null, null);
                     }
                     hideActionMode(false);
+                } else if (id == kot_lock) {
+                    com.kotgram.KotLock.toggle(DialogsActivity.this, new ArrayList<>(selectedDialogs));
+                    hideActionMode(true);
                 } else if (id == pin || id == read || id == delete || id == clear || id == mute || id == archive || id == block || id == archive2 || id == pin2) {
                     performSelectedDialogsAction(selectedDialogs, id, true, false);
                 }
@@ -6722,6 +6727,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         readItem = otherItem.addSubItem(read, R.drawable.msg_markread, LocaleController.getString(R.string.MarkAsRead));
         clearItem = otherItem.addSubItem(clear, R.drawable.msg_clear, LocaleController.getString(R.string.ClearHistory));
         blockItem = otherItem.addSubItem(block, R.drawable.msg_block, LocaleController.getString(R.string.BlockUser));
+        kotLockItem = otherItem.addSubItem(kot_lock, R.drawable.msg_secret, "Пароль");
 
         muteItem.setOnLongClickListener(e -> {
             performSelectedDialogsAction(selectedDialogs, mute, true, true);
@@ -7035,6 +7041,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     public void onResume() {
         super.onResume();
         listViewTick();
+        if (!onlySelect && initialDialogsType == DIALOGS_TYPE_DEFAULT) {
+            com.kotgram.KotWelcome.maybeShow(this);
+        }
         if (dialogStoriesCell != null) {
             dialogStoriesCell.onResume();
         }
@@ -10110,6 +10119,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                     pin2Item.setVisibility(View.GONE);
                 }
             }
+        }
+        if (kotLockItem != null) {
+            kotLockItem.setText(com.kotgram.KotLock.allLocked(currentAccount, selectedDialogs) ? "Снять пароль" : "Пароль");
         }
         if (blockItem != null) {
             if (cantBlockCount != 0) {

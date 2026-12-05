@@ -2061,6 +2061,13 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
     @Override
     public boolean presentFragment(NavigationParams params) {
         BaseFragment fragment = params.fragment;
+        // kotgram: locked chats ask for the code first, peeking at them is not allowed at all
+        if (fragment instanceof org.telegram.ui.ChatActivity && com.kotgram.KotLock.needsUnlock(fragment.getCurrentAccount(), com.kotgram.KotLock.dialogIdOf((org.telegram.ui.ChatActivity) fragment))) {
+            if (!params.preview) {
+                com.kotgram.KotLock.intercept(getLastFragment(), fragment, () -> presentFragment(params));
+            }
+            return false;
+        }
         boolean removeLast = params.removeLast;
         boolean forceWithoutAnimation = params.noAnimation;
         boolean check = params.checkPresentFromDelegate;

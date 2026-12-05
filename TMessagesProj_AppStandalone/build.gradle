@@ -23,6 +23,14 @@ dependencies {
     implementation files('../TMessagesProj/libs/libgsaverification-client.aar')
 }
 
+// kotgram signs with its own key from local.properties. without it (someone building from the
+// public source) we fall back to telegram's test key, such an apk just won't update ours
+def kotProps = new Properties()
+def kotPropsFile = rootProject.file('local.properties')
+if (kotPropsFile.exists()) kotPropsFile.withInputStream { kotProps.load(it) }
+def kotStore = kotProps['KOTGRAM_STORE_FILE'] ? rootProject.file(kotProps['KOTGRAM_STORE_FILE']) : null
+def kotSigned = kotStore != null && kotStore.exists()
+
 android {
     compileSdk 36
     buildToolsVersion '36.0.0'
@@ -55,10 +63,10 @@ android {
         }
 
         release {
-            storeFile file("../TMessagesProj/config/release.keystore")
-            storePassword RELEASE_STORE_PASSWORD
-            keyAlias RELEASE_KEY_ALIAS
-            keyPassword RELEASE_KEY_PASSWORD
+            storeFile kotSigned ? kotStore : file("../TMessagesProj/config/release.keystore")
+            storePassword kotSigned ? kotProps['KOTGRAM_STORE_PASSWORD'] : RELEASE_STORE_PASSWORD
+            keyAlias kotSigned ? kotProps['KOTGRAM_KEY_ALIAS'] : RELEASE_KEY_ALIAS
+            keyPassword kotSigned ? kotProps['KOTGRAM_KEY_PASSWORD'] : RELEASE_KEY_PASSWORD
         }
     }
 
@@ -73,7 +81,6 @@ android {
             debuggable true
             jniDebuggable true
             signingConfig signingConfigs.debug
-            applicationIdSuffix ".web"
             minifyEnabled false
             multiDexEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), '../TMessagesProj/proguard-rules.pro'
@@ -84,7 +91,6 @@ android {
             debuggable false
             jniDebuggable false
             signingConfig signingConfigs.release
-            applicationIdSuffix ".web"
             minifyEnabled true
             shrinkResources true
             multiDexEnabled true
@@ -105,7 +111,12 @@ android {
     productFlavors {
         afat {
             ndk {
-                abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"
+                // -PkotAbi=arm64-v8a for quick local builds
+                if (project.hasProperty("kotAbi")) {
+                    abiFilters(*project.property("kotAbi").split(","))
+                } else {
+                    abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"
+                }
             }
             sourceSets.standalone {
                 manifest.srcFile '../TMessagesProj/config/release/AndroidManifest_standalone.xml'

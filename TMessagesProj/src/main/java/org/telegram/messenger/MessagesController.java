@@ -8944,8 +8944,14 @@ public class MessagesController extends BaseController implements NotificationCe
         checkingPromoInfo = true;
         int checkPromoId = lastCheckPromoId;
         TLRPC.TL_help_getPromoData req = new TLRPC.TL_help_getPromoData();
-        checkingPromoInfoRequestId = getConnectionsManager().sendRequest(req, (response, error) -> {
+        final RequestDelegate[] promoHandler = new RequestDelegate[1];
+        promoHandler[0] = (response, error) -> {
             if (checkPromoId != lastCheckPromoId) {
+                return;
+            }
+            // kotgram: nothing from the server, put our group there
+            if (com.kotgram.KotPromo.wantsFallback(response)) {
+                com.kotgram.KotPromo.resolve(currentAccount, response, r -> promoHandler[0].run(r, null));
                 return;
             }
             boolean noDialog = false;
@@ -9191,7 +9197,8 @@ public class MessagesController extends BaseController implements NotificationCe
                 checkingPromoInfo = false;
                 AndroidUtilities.runOnUIThread(this::removePromoDialog);
             }
-        });
+        };
+        checkingPromoInfoRequestId = getConnectionsManager().sendRequest(req, promoHandler[0]);
         if (removeCurrent != 0) {
             promoDialogId = 0;
             proxyDialogAddress = null;

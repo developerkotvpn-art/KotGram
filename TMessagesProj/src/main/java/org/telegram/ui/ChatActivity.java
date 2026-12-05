@@ -13501,6 +13501,17 @@ public class ChatActivity extends BaseFragment implements
     public long getDialogId() {
         return dialog_id;
     }
+
+    // kotgram: the chat was already open (back stack, app came back from background) and got locked again.
+    // keep it invisible until the code is in, leave the chat on cancel
+    private void kotCheckLock() {
+        if (chatMode != MODE_DEFAULT || !com.kotgram.KotLock.needsUnlock(currentAccount, dialog_id)) return;
+        if (fragmentView != null) fragmentView.setAlpha(0f);
+        com.kotgram.KotLock.ask(this, "Чат закрыт паролем", dialog_id, () -> {
+            com.kotgram.KotLock.markUnlocked(currentAccount, dialog_id);
+            if (fragmentView != null) fragmentView.animate().alpha(1f).setDuration(180).start();
+        }, this::finishFragment);
+    }
     public int getDialogFolderId() {
         return dialogFolderId;
     }
@@ -18206,6 +18217,33 @@ public class ChatActivity extends BaseFragment implements
         // [DICTATION] hidden while dictating (the growing field scrolls the list), without dropping what it returns to
         final boolean dictating = chatActivityEnterView != null && chatActivityEnterView.isDictationListening();
         sideControlsButtonsLayout.showButton(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_DOWN, show && !dictating, animated);
+        // kotgram: "to the top" rides along with page down, same moment, same animation
+        sideControlsButtonsLayout.showButton(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_UP, show && !dictating && kotCanPageUp(), animated);
+    }
+
+    private int kotFirstMessageId;
+
+    private boolean kotCanPageUp() {
+        return chatMode == MODE_DEFAULT && getTopicId() == 0 && !isThreadChat() && com.kotgram.KotChat.pageUpEnabled();
+    }
+
+    private void kotOnPageUpClicked() {
+        wasManualScroll = true;
+        if (kotFirstMessageId != 0) {
+            scrollToMessageId(kotFirstMessageId, 0, false, 0, true, 0);
+            return;
+        }
+        sideControlsButtonsLayout.setButtonLoading(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_UP, true, true);
+        // empty chat or no network: don't spin forever
+        AndroidUtilities.runOnUIThread(() -> {
+            if (sideControlsButtonsLayout != null) sideControlsButtonsLayout.setButtonLoading(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_UP, false, true);
+        }, 10000);
+        com.kotgram.KotProfile.loadFirst(currentAccount, dialog_id, (msgId, date) -> {
+            if (isFinishing() || sideControlsButtonsLayout == null) return;
+            sideControlsButtonsLayout.setButtonLoading(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_UP, false, true);
+            kotFirstMessageId = msgId;
+            scrollToMessageId(msgId, 0, false, 0, true, 0);
+        });
     }
 
     /** [DICTATION] listening started / stopped: the page-down button and the emoji suggestions wait for it. */
@@ -18672,11 +18710,12 @@ public class ChatActivity extends BaseFragment implements
                     int[] pos = new int[2];
 
                     if (sideControlsButtonsLayout != null) {
-                        for (int a = 0; a < 3; a++) {
+                        for (int a = 0; a < 4; a++) {
                             final int buttonId = a == 0 ?
                                 ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_DOWN: a == 1 ?
-                                    ChatActivitySideControlsButtonsLayout.BUTTON_MENTION:
-                                    ChatActivitySideControlsButtonsLayout.BUTTON_REACTIONS;
+                                    ChatActivitySideControlsButtonsLayout.BUTTON_MENTION: a == 2 ?
+                                    ChatActivitySideControlsButtonsLayout.BUTTON_REACTIONS:
+                                    ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_UP;
 
                             if (sideControlsButtonsLayout.getButtonLocationInWindow(buttonId, pos)) {
                                 AndroidUtilities.rectTmp2.set(pos[0] - off[0], pos[1] - off[1], pos[0] - off[0] + dp(56), pos[1] - off[1] + dp(61));
@@ -31308,6 +31347,7 @@ public class ChatActivity extends BaseFragment implements
     @Override
     public void onResume() {
         super.onResume();
+        kotCheckLock();
         checkShowBlur(false);
         activityResumeTime = System.currentTimeMillis();
         if (wasPaused && currentUser != null && currentUser.bot && chatMode == MODE_DEFAULT) {
@@ -48347,7 +48387,9 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void onSideControlButtonOnClick(int buttonId, View v) {
-        if (buttonId == ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_DOWN) {
+        if (buttonId == ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_UP) {
+            kotOnPageUpClicked();
+        } else if (buttonId == ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_DOWN) {
             onPageDownClicked();
         } else if (buttonId == ChatActivitySideControlsButtonsLayout.BUTTON_MENTION) {
             loadLastUnreadMention();

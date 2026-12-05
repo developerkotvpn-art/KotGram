@@ -648,6 +648,9 @@ public class FileRefController extends BaseController {
                     getConnectionsManager().sendRequest(req, (response, error) -> broadcastWaitersData(favStickersWaiter, response, error));
                 }
                 favStickersWaiter.add(new Waiter(locationKey, parentKey));
+            } else if ("update".equals(string) && com.kotgram.KotUpdate.refreshRequest(currentAccount) != null) {
+                // kotgram: the update apk is a post in our group, look it up there again
+                getConnectionsManager().sendRequest(com.kotgram.KotUpdate.refreshRequest(currentAccount), (response, error) -> onRequestComplete(locationKey, parentKey, response, error, true, false));
             } else if ("update".equals(string)) {
                 TLRPC.TL_help_getAppUpdate req = new TLRPC.TL_help_getAppUpdate();
                 try {

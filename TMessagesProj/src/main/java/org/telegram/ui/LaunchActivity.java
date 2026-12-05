@@ -6141,6 +6141,11 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         if (!force && !BuildVars.CHECK_UPDATES) {
             return;
         }
+        if (ApplicationLoader.isStandaloneBuild()) {
+            // kotgram: our releases live in our group
+            com.kotgram.KotUpdate.check(this, currentAccount, force, progress);
+            return;
+        }
         if (ApplicationLoader.applicationLoaderInstance.isCustomUpdate()) {
             final BetaUpdate prevUpdate = ApplicationLoader.applicationLoaderInstance.getUpdate();
             final boolean first = firstAppUpdateCheck;
@@ -6918,6 +6923,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     protected void onPause() {
         super.onPause();
         isResumed = false;
+        com.kotgram.KotLock.onAppPaused();
+        com.kotgram.KotWatch.onForeground(false);
         WidgetMedia.onAppPaused(true);
         PipCoordinator.getInstance().onActivityPause(this);
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.stopAllHeavyOperations, 4096);
@@ -7234,6 +7241,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     @Override
     protected void onResume() {
         super.onResume();
+        com.kotgram.KotLock.onAppResumed();
+        com.kotgram.KotWatch.onForeground(true);
         WidgetMedia.onAppPaused(false);
         isResumed = true;
         PipCoordinator.getInstance().onActivityResume(this);

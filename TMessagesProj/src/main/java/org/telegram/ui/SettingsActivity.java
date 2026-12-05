@@ -449,7 +449,8 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         titleView.setEllipsize(TextUtils.TruncateAt.END);
         topView.addView(titleView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL | Gravity.TOP, 16, 138.333f - 12, 16, 0));
 
-        subtitleView = new TextView(context);
+        // kotgram: spoiler-capable, so a hidden phone shows as dust
+        subtitleView = new org.telegram.ui.Components.spoilers.SpoilersTextView(context);
         subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
         subtitleView.setGravity(Gravity.CENTER);
         subtitleView.setSingleLine();
@@ -528,9 +529,9 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         avatarDrawable.setInfo(user);
         avatarView.setForUserOrChat(user, avatarDrawable);
         titleView.setText(UserObject.getUserName(user));
-        final StringBuilder sb = new StringBuilder();
+        final android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
         if (user != null) {
-            sb.append(PhoneFormat.getInstance().format("+" + user.phone));
+            sb.append(com.kotgram.KotProfile.maybeHide(PhoneFormat.getInstance().format("+" + user.phone)));
         }
         final String username = UserObject.getPublicUsername(user);
         if (username != null) {
@@ -609,6 +610,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
     @Override
     public void onResume() {
         super.onResume();
+        setInfo(); // kotgram: phone may have been hidden or shown in the profile
         if (listView.adapter != null) {
             listView.adapter.update(false);
         }
@@ -795,6 +797,10 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
             items.add(UItem.asShadow(null));
         }
 
+        // kotgram
+        items.add(SettingCell.Factory.of(1000, 0xFFB06BFF, 0xFF7B3FE4, R.drawable.settings_kotgram, com.kotgram.KotConfig.APP_NAME, "Прокси, призрак, замки"));
+        items.add(UItem.asShadow(null));
+
         items.add(SettingCell.Factory.of(1, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom, R.drawable.settings_account, getString(R.string.SettingsAccount), getString(R.string.SettingsAccountInfo)));
         items.add(SettingCell.Factory.of(2, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.settings_chat, getString(R.string.SettingsChat), getString(R.string.SettingsChatInfo)));
         items.add(SettingCell.Factory.of(3, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom, R.drawable.settings_privacy, getString(R.string.SettingsPrivacySecurity), getString(R.string.SettingsPrivacySecurityInfo)));
@@ -857,6 +863,14 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
             items.add(SettingCell.Factory.of(22, 0xFFF45255, 0xFFDF3955, 0, getString(R.string.DebugClearLogs)));
         }
 
+        // kotgram: our group and the source once more, at the very bottom where people look for "about"
+        items.add(UItem.asShadow(null));
+        items.add(UItem.asHeader(com.kotgram.KotConfig.APP_NAME));
+        items.add(SettingCell.Factory.of(1001, 0xFFB06BFF, 0xFF7B3FE4, R.drawable.settings_kotgram, "Группа KotGram", null, "@" + com.kotgram.KotConfig.GROUP_USERNAME));
+        if (!TextUtils.isEmpty(com.kotgram.KotConfig.SOURCE_LINK)) {
+            items.add(SettingCell.Factory.of(1002, 0xFF6E7681, 0xFF4B535C, R.drawable.settings_source, "Исходный код", null, "GitHub"));
+        }
+
         items.add(UItem.asCustomShadow(versionView));
     }
 
@@ -916,6 +930,15 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
             return;
         }
         switch (item.id) {
+            case 1000:
+                presentSettingFragment(new com.kotgram.KotSettingsActivity());
+                break;
+            case 1001:
+                Browser.openUrl(getParentActivity(), com.kotgram.KotConfig.GROUP_LINK);
+                break;
+            case 1002:
+                Browser.openUrl(getParentActivity(), com.kotgram.KotConfig.SOURCE_LINK);
+                break;
             case 1:
                 presentSettingFragment(new UserInfoActivity());
                 break;

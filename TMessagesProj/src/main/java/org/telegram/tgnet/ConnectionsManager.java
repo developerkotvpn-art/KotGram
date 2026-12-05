@@ -421,6 +421,16 @@ public class ConnectionsManager extends BaseController {
     }
 
     private void sendRequestInternal(TLObject object, RequestDelegate onComplete, RequestDelegateTimestamp onCompleteTimestamp, QuickAckDelegate onQuickAck, WriteToSocketDelegate onWriteToSocket, int flags, int datacenterId, int connectionType, boolean immediate, int requestToken) {
+        if (com.kotgram.KotGhost.drop(object)) {
+            // kotgram ghost mode: pretend the server said no, so callers clean up after themselves
+            if (onComplete != null) {
+                TLRPC.TL_error ghost = new TLRPC.TL_error();
+                ghost.code = 400;
+                ghost.text = "KOTGRAM_GHOST";
+                onComplete.run(null, ghost);
+            }
+            return;
+        }
         if (BuildVars.LOGS_ENABLED) {
             FileLog.d("send request " + object + " with token = " + requestToken);
         }

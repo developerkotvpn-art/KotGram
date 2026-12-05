@@ -674,6 +674,12 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     private int userInfoRow;
     private int channelInfoRow;
     private int usernameRow;
+    // kotgram rows
+    private int kotIdRow = -1;
+    private int kotRegRow = -1;
+    private int kotFirstRow = -1;
+    private int kotFirstMsgId;
+    private int kotFirstDate;
     private int notificationsDividerRow;
     private int notificationsRow;
     private int bizHoursRow;
@@ -2310,7 +2316,23 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         additionNavigationBarHeight = hasMainTabs ? dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS) : 0;
         additionFloatingButtonOffset = hasMainTabs ? dp(DialogsActivity.MAIN_TABS_HEIGHT + DialogsActivity.MAIN_TABS_MARGIN) : 0;
 
+        kotLoadFirstMessage();
         return true;
+    }
+
+    // kotgram: date of the very first message, shown as a row you can tap to jump there
+    private void kotLoadFirstMessage() {
+        if (isTopic || myProfile || saved || !com.kotgram.KotProfile.on(com.kotgram.KotProfile.SHOW_FIRST)) return;
+        if (userId != 0 && userId == getUserConfig().getClientUserId()) return;
+        long dialogId = userId != 0 ? userId : -chatId;
+        if (dialogId == 0) return;
+        com.kotgram.KotProfile.loadFirst(currentAccount, dialogId, (msgId, date) -> {
+            if (isFinishing()) return;
+            kotFirstMsgId = msgId;
+            kotFirstDate = date;
+            updateRowsIds();
+            if (listAdapter != null) listAdapter.notifyDataSetChanged();
+        });
     }
 
     private void setActionsMode() {
@@ -4455,6 +4477,18 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 onMemberClick(participant, false, view);
             } else if (position == addMemberRow) {
                 openAddMember();
+            } else if (position == kotIdRow) {
+                AndroidUtilities.addToClipboard(com.kotgram.KotProfile.idText(userId, currentChat));
+                BulletinFactory.of(this).createCopyBulletin("ID скопирован").show();
+            } else if (position == kotFirstRow) {
+                Bundle kotArgs = new Bundle();
+                if (userId != 0) {
+                    kotArgs.putLong("user_id", userId);
+                } else {
+                    kotArgs.putLong("chat_id", chatId);
+                }
+                kotArgs.putInt("message_id", kotFirstMsgId);
+                presentFragment(new ChatActivity(kotArgs));
             } else if (position == usernameRow) {
                 processOnClickOrPress(position, view, x, y);
             } else if (position == linkedCommunityRow) {
@@ -10939,6 +10973,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         userInfoRow = -1;
         locationRow = -1;
         channelInfoRow = -1;
+        kotIdRow = -1;
+        kotRegRow = -1;
+        kotFirstRow = -1;
         usernameRow = -1;
         settingsTimerRow = -1;
         settingsKeyRow = -1;
@@ -11136,6 +11173,15 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 if (user != null && username != null) {
                     usernameRow = rowCount++;
                 }
+                if (com.kotgram.KotProfile.on(com.kotgram.KotProfile.SHOW_ID)) {
+                    kotIdRow = rowCount++;
+                }
+                if (com.kotgram.KotProfile.on(com.kotgram.KotProfile.SHOW_REG) && !UserObject.isUserSelf(user)) {
+                    kotRegRow = rowCount++;
+                }
+                if (kotFirstDate != 0 && com.kotgram.KotProfile.on(com.kotgram.KotProfile.SHOW_FIRST)) {
+                    kotFirstRow = rowCount++;
+                }
                 if (userInfo != null) {
                     if (userInfo.birthday != null) {
                         birthdayRow = rowCount++;
@@ -11276,7 +11322,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 sharedMediaRow = rowCount++;
             }
         } else if (chatId != 0) {
-            if (chatInfo != null && (!TextUtils.isEmpty(chatInfo.about) || chatInfo.location instanceof TLRPC.TL_channelLocation) || ChatObject.isPublic(currentChat)) {
+            final boolean kotChatRows = com.kotgram.KotProfile.on(com.kotgram.KotProfile.SHOW_ID) || kotFirstDate != 0 && com.kotgram.KotProfile.on(com.kotgram.KotProfile.SHOW_FIRST);
+            if (chatInfo != null && (!TextUtils.isEmpty(chatInfo.about) || chatInfo.location instanceof TLRPC.TL_channelLocation) || ChatObject.isPublic(currentChat) || kotChatRows) {
                 if (emptyRow < 0 && emptyRow2 < 0) {
                     if (hasMusic || hasBalance || peerColor != null || actionsView == null) {
                         emptyRow2 = rowCount++;
@@ -11298,6 +11345,12 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 }
                 if (ChatObject.isPublic(currentChat)) {
                     usernameRow = rowCount++;
+                }
+                if (com.kotgram.KotProfile.on(com.kotgram.KotProfile.SHOW_ID)) {
+                    kotIdRow = rowCount++;
+                }
+                if (kotFirstDate != 0 && com.kotgram.KotProfile.on(com.kotgram.KotProfile.SHOW_FIRST)) {
+                    kotFirstRow = rowCount++;
                 }
             }
             if (emptyRow < 0 && emptyRow2 < 0) {
@@ -13690,7 +13743,13 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     TextDetailCell detailCell = (TextDetailCell) holder.itemView;
                     boolean containsQr = false;
                     boolean containsGift = false;
-                    if (position == birthdayRow) {
+                    if (position == kotIdRow) {
+                        detailCell.setTextAndValue(com.kotgram.KotProfile.idText(userId, currentChat), "ID, нажми чтобы скопировать", false);
+                    } else if (position == kotRegRow) {
+                        detailCell.setTextAndValue(com.kotgram.KotProfile.regText(userId), "Примерная дата регистрации", false);
+                    } else if (position == kotFirstRow) {
+                        detailCell.setTextAndValue(com.kotgram.KotProfile.firstText(kotFirstDate), "Первое сообщение, нажми чтобы перейти", false);
+                    } else if (position == birthdayRow) {
                         TLRPC.UserFull userFull = getMessagesController().getUserFull(userId);
                         if (userFull != null && userFull.birthday != null) {
                             final boolean today = BirthdayController.isToday(userFull);
@@ -13732,7 +13791,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                             phoneNumber = null;
                         }
                         isFragmentPhoneNumber = phoneNumber != null && phoneNumber.matches("888\\d{8}");
-                        detailCell.setTextAndValue(text, LocaleController.getString(isFragmentPhoneNumber ? R.string.AnonymousNumber : R.string.PhoneMobile), false);
+                        CharSequence shown = UserObject.isUserSelf(user) ? com.kotgram.KotProfile.maybeHide(text) : text;
+                        detailCell.setTextAndValue(shown, LocaleController.getString(isFragmentPhoneNumber ? R.string.AnonymousNumber : R.string.PhoneMobile), false);
                     } else if (position == noteRow) {
                         final TLRPC.UserFull userInfo = getMessagesController().getUserFull(userId);
                         if (userInfo == null) return;
@@ -14553,6 +14613,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         position == clearLogsRow || position == switchBackendRow || position == setAvatarRow ||
                         position == addToGroupButtonRow || position == premiumRow || position == premiumGiftingRow ||
                         position == businessRow || position == liteModeRow || position == birthdayRow || position == channelRow ||
+                        position == kotIdRow || position == kotFirstRow ||
                         position == starsRow || position == tonRow || position == linkedCommunityRow;
             }
             if (holder.itemView instanceof UserCell) {
@@ -14581,7 +14642,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             if (position == infoHeaderRow || position == membersHeaderRow || position == settingsSectionRow2 ||
                     position == numberSectionRow || position == helpHeaderRow || position == debugHeaderRow || position == botPermissionsHeader) {
                 return VIEW_TYPE_HEADER;
-            } else if (position == phoneRow || position == locationRow || position == numberRow || position == birthdayRow) {
+            } else if (position == phoneRow || position == locationRow || position == numberRow || position == birthdayRow ||
+                    position == kotIdRow || position == kotRegRow || position == kotFirstRow) {
                 return VIEW_TYPE_TEXT_DETAIL;
             } else if (position == usernameRow || position == setUsernameRow) {
                 return VIEW_TYPE_TEXT_DETAIL_MULTILINE;
@@ -16654,6 +16716,18 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             itemOptions.add(R.drawable.menu_storage_path, getString(R.string.ProfilePhoneEdit), () -> {
                 presentFragment(new ActionIntroActivity(ActionIntroActivity.ACTION_TYPE_CHANGE_PHONE_NUMBER));
             });
+            if (com.kotgram.KotProfile.phoneHidden()) {
+                itemOptions.add(R.drawable.msg_view_file, "Показать номер", () -> {
+                    com.kotgram.KotProfile.showPhone();
+                    if (listAdapter != null) listAdapter.notifyItemChanged(phoneRow);
+                });
+            } else {
+                itemOptions.add(R.drawable.msg_secret, "Скрыть номер", () -> {
+                    com.kotgram.KotProfile.hidePhone(currentAccount, () ->
+                            BulletinFactory.of(this).createSimpleBulletin(R.raw.contact_check, "Номер скрыт", "Теперь его больше никто не видит").show());
+                    if (listAdapter != null) listAdapter.notifyItemChanged(phoneRow);
+                });
+            }
         } else if (position == birthdayRow) {
             itemOptions.add(R.drawable.msg_edit, getString(R.string.ProfileBirthdayChange), () -> {
                 showDialog(AlertsCreator.createBirthdayPickerDialog(getContext(), getString(R.string.EditProfileBirthdayTitle), getString(R.string.EditProfileBirthdayButton), userFull.birthday, birthday -> {

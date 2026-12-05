@@ -582,7 +582,7 @@ public class SharedConfig {
                     if (updateVersionString == null) {
                         updateVersionString = BuildVars.BUILD_VERSION_STRING;
                     }
-                    if (pendingAppUpdateBuildVersion != updateVersion || pendingAppUpdate.version == null || updateVersionString.compareTo(pendingAppUpdate.version) >= 0 || BuildVars.DEBUG_PRIVATE_VERSION) {
+                    if (pendingAppUpdateBuildVersion != updateVersion || pendingAppUpdate.version == null || com.kotgram.KotUpdate.isStale(pendingAppUpdate) || BuildVars.DEBUG_PRIVATE_VERSION) {
                         pendingAppUpdate = null;
                         AndroidUtilities.runOnUIThread(SharedConfig::saveConfig);
                     }
@@ -775,6 +775,9 @@ public class SharedConfig {
 
     public static boolean isAppUpdateAvailable() {
         if (pendingAppUpdate == null || pendingAppUpdate.document == null || !ApplicationLoader.isStandaloneBuild()) {
+            return false;
+        }
+        if (com.kotgram.KotUpdate.isStale(pendingAppUpdate)) {
             return false;
         }
         int currentVersion;

@@ -1,3 +1,46 @@
+# KotGram
+
+Неофициальный клиент Telegram для Android, сделан на исходниках [официального приложения](https://github.com/DrKLO/Telegram).
+Новости и релизы: [@stingeria](https://t.me/stingeria/467).
+
+Что добавлено:
+
+- Кот-прокси: сам собирает MTProto-прокси из открытых списков, проверяет их из твоей сети и переключается, если текущий начал тормозить
+- режим призрака: без «прочитано», «печатает», «в сети» и просмотров историй
+- пароль на отдельные чаты, с отпечатком пальца
+- кнопка «В начало чата»
+- ID, примерная дата регистрации и первое сообщение в профиле
+- можно спрятать свой номер
+- быстрая загрузка файлов и HD-фото по умолчанию
+- обновления приходят из нашей группы
+
+Весь код KotGram лежит в `TMessagesProj/src/main/java/com/kotgram`, в код Telegram вставлены только небольшие вызовы.
+
+## Сборка
+
+Нужны свои api_id и api_hash с https://my.telegram.org. Их, как и ключ подписи, в репозитории нет. Положи в `local.properties`:
+
+```
+KOTGRAM_API_ID=...
+KOTGRAM_API_HASH=...
+# по желанию
+KOTGRAM_OWN_PROXY=tg://proxy?server=...&port=...&secret=...
+KOTGRAM_STORE_FILE=keys/release.jks
+KOTGRAM_STORE_PASSWORD=...
+KOTGRAM_KEY_ALIAS=...
+KOTGRAM_KEY_PASSWORD=...
+```
+
+Без своего ключа сборка подпишется тестовым ключом Telegram, поставить её поверх нашего KotGram не получится.
+
+```
+./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone
+```
+
+Лицензия та же, что у Telegram: GPL v2.
+
+---
+
 ## Telegram messenger for Android
 
 [Telegram](https://telegram.org) is a messaging app with a focus on speed and security. It’s superfast, simple and free.
